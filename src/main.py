@@ -28,7 +28,6 @@ from src.llm import (
     ensure_ollama_running,
     generate_scenario,
     generate_user_scenario,
-    semantic_search_vocab,
     unload_model,
 )
 from src.storage import add_vocab_entries, load_vocab, reset_vocab, save_vocab
@@ -74,11 +73,12 @@ def handle_reset() -> None:
 
 
 def _run_user_mode_session(
-    all_vocab: list[dict],
     model: str = DEFAULT_MODEL,
     level: str = "A1",
 ) -> int:
-    """Run '--mode user' interactive loop where user inputs a scenario in natural language."""
+    """Run '--mode user' interactive loop where user inputs a scenario in natural language
+    and the LLM directly generates relevant scenario vocabulary, synonyms, and spoken dialogue.
+    """
     display_info(
         f"Starting user-scenario mode [Level: {level.upper()}] using model '{model}'..."
     )
@@ -100,37 +100,12 @@ def _run_user_mode_session(
             display_info("Session ended by user.")
             break
 
-        # 1. Pure semantic search over vocab.json
         with console.status(
-            f"[bold cyan]Running semantic search over vocabulary ({model})...[/bold cyan]"
-        ) as status:
-            def _on_progress(done: int, total: int) -> None:
-                status.update(
-                    f"[bold cyan]Building semantic vector index ({done}/{total} words)...[/bold cyan]"
-                )
-
-            try:
-                matched_entries = semantic_search_vocab(
-                    user_scenario,
-                    all_vocab,
-                    top_k=5,
-                    fallback_model=model,
-                    progress_callback=_on_progress,
-                )
-            except OllamaError as err:
-                display_error(str(err))
-                break
-
-        target_words = [e.get("german", "") for e in matched_entries if e.get("german")]
-
-        # 2. Synthesize spoken conversation between Ich and the scenario counterpart
-        with console.status(
-            f"[bold cyan]Synthesizing {level.upper()} conversation for your scenario...[/bold cyan]"
+            f"[bold cyan]Synthesizing {level.upper()} vocabulary & conversation for your scenario...[/bold cyan]"
         ):
             try:
                 scenario = generate_user_scenario(
                     user_scenario=user_scenario,
-                    target_entries=matched_entries,
                     level=level,
                     model=model,
                 )
@@ -138,19 +113,12 @@ def _run_user_mode_session(
                 display_error(str(err))
                 break
 
-        display_vocab_cluster_header(matched_entries)
+        target_words = [de for de, _ in scenario.target_vocab if de]
+        display_vocab_cluster_header(scenario.target_vocab)
         display_scenario_dialogue(scenario, target_words)
+        words_seen += max(len(target_words), 1)
 
-        # Update metadata for all matched words
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        for entry in matched_entries:
-            meta = entry.setdefault("metadata", {})
-            meta["lastSeen"] = now_iso
-            meta["streak"] = meta.get("streak", 0) + 1
-        words_seen += len(matched_entries)
-        save_vocab(all_vocab)
-
-        # 3. Interactive CEFR level adaptation loop for this user scenario
+        # Interactive CEFR level adaptation loop for this user scenario
         while True:
             display_navigation_prompt(mode="user")
             try:
@@ -164,21 +132,21 @@ def _run_user_mode_session(
                 return words_seen
             elif choice in level_map:
                 target_lvl = level_map[choice]
-                display_info(f"Adapting your scenario to [{target_lvl}] level synonyms & context vocab...")
+                display_info(f"Adapting your scenario to [{target_lvl}] level vocabulary & synonyms...")
                 with console.status(
                     f"[bold cyan]Regenerating dialogue at {target_lvl} level...[/bold cyan]"
                 ):
                     try:
                         scenario = generate_user_scenario(
                             user_scenario=user_scenario,
-                            target_entries=matched_entries,
                             level=target_lvl,
                             model=model,
                         )
                     except OllamaError as err:
                         display_error(str(err))
                         break
-                display_vocab_cluster_header(matched_entries)
+                target_words = [de for de, _ in scenario.target_vocab if de]
+                display_vocab_cluster_header(scenario.target_vocab)
                 display_scenario_dialogue(scenario, target_words)
             else:
                 # Enter moves to prompt for the next user scenario
@@ -194,11 +162,6 @@ def handle_session(
     mode: str = "auto",
 ) -> None:
     """Handle 'kloop session [--words N] [--model MODEL] [--level LEVEL] [--mode auto|user]' command."""
-    all_vocab = load_vocab()
-    if not all_vocab:
-        display_error("No vocabulary stored yet. Add pairs first using:\n\n  kloop add <vocab.txt>\n")
-        return
-
     # Ensure Ollama service is running, auto-spawning it if needed
     try:
         ensure_ollama_running()
@@ -211,7 +174,12 @@ def handle_session(
 
     try:
         if mode.lower() == "user":
-            words_seen = _run_user_mode_session(all_vocab, model=model, level=level)
+            words_seen = _run_user_mode_session(model=model, level=level)
+            return
+
+        all_vocab = load_vocab()
+        if not all_vocab:
+            display_error("No vocabulary stored yet. Add pairs first using:\n\n  kloop add <vocab.txt>\n")
             return
 
         sample_size = min(words_count, len(all_vocab))
@@ -296,7 +264,7 @@ def handle_session(
                 display_info("All words in this session completed!")
 
     finally:
-        # Immediately unload models from memory to free RAM
+        # Immediately unload model from memory to free RAM
         unload_model(model=model)
         elapsed = time.time() - start_time
         if words_seen > 0:
@@ -335,7 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default="auto",
         choices=["auto", "user", "AUTO", "USER"],
-        help="Session mode: 'auto' (default random word & domain) or 'user' (input custom scenario with semantic vocab search)",
+        help="Session mode: 'auto' (default stock vocab & LLM domain) or 'user' (type custom scenario to generate relevant vocab & conversation)",
     )
     session_parser.add_argument(
         "--model",

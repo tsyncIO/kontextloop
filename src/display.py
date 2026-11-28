@@ -98,16 +98,17 @@ def display_word_header(german: str, english: str) -> None:
     console.print()
 
 
-def display_vocab_cluster_header(entries: list[dict[str, Any]]) -> None:
-    """Render a header panel showing the cluster of semantically matched vocabulary words for --mode user."""
+def display_vocab_cluster_header(target_vocab: list[tuple[str, str]]) -> None:
+    """Render a header panel showing the LLM-generated scenario target vocabulary for --mode user."""
+    if not target_vocab:
+        return
     content = Text()
-    content.append("Semantically Matched Target Vocabulary\n\n", style="bold cyan")
-    for idx, item in enumerate(entries):
-        de = item.get("german", "")
-        en = item.get("english", "")
+    content.append("Scenario Target Vocabulary\n\n", style="bold cyan")
+    for idx, (de, en) in enumerate(target_vocab):
         content.append(f"{de}", style="bold yellow")
-        content.append(f" ({en})", style="dim italic")
-        if idx < len(entries) - 1:
+        if en:
+            content.append(f" ({en})", style="dim italic")
+        if idx < len(target_vocab) - 1:
             content.append("   •   ", style="dim")
 
     panel = Panel(

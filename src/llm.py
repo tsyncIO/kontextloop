@@ -1,24 +1,19 @@
-"""Ollama HTTP client, dynamic real-life spoken domain engine, semantic vocab search, and scenario generator for KontextLoop."""
+"""Ollama HTTP client, dynamic real-life spoken domain engine, and scenario generator for KontextLoop."""
 
 from __future__ import annotations
 
-import math
 import re
 import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 
-from src.storage import load_embeddings, save_embeddings
-
 DEFAULT_OLLAMA_BASE = "http://localhost:11434"
 DEFAULT_OLLAMA_URL = f"{DEFAULT_OLLAMA_BASE}/api/generate"
-DEFAULT_OLLAMA_EMBED_URL = f"{DEFAULT_OLLAMA_BASE}/api/embed"
 DEFAULT_MODEL = "llama3.1:8b"
-DEFAULT_EMBED_MODEL = "llama3.1:8b"
 REQUEST_TIMEOUT = 120.0
 
 # Tracks subprocess if spawned by this session
@@ -71,6 +66,7 @@ class ScenarioDialogue:
     domain: str
     theme: str
     level: str
+    target_vocab: list[tuple[str, str]] = field(default_factory=list)  # [(German word, English meaning)] for user mode
     synonyms: list[str] = field(default_factory=list)  # Active synonyms of target word(s)
     domain_vocab: list[tuple[str, str]] = field(default_factory=list)  # [(German term, English meaning)]
     german_paragraphs: list[tuple[str, str]] = field(default_factory=list)  # (Speaker, Text)
@@ -124,105 +120,6 @@ def ensure_ollama_running(base_url: str = DEFAULT_OLLAMA_BASE) -> bool:
         )
 
     return True
-
-
-def ensure_embed_model(
-    embed_model: str = DEFAULT_EMBED_MODEL,
-    fallback_model: str = DEFAULT_MODEL,
-    base_url: str = DEFAULT_OLLAMA_BASE,
-) -> str:
-    """Use the active installed Ollama model directly via /api/embed (zero extra model downloads)."""
-    return fallback_model or embed_model
-
-
-def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
-    """Compute cosine similarity between two float vectors."""
-    dot = sum(a * b for a, b in zip(vec_a, vec_b))
-    norm_a = math.sqrt(sum(a * a for a in vec_a))
-    norm_b = math.sqrt(sum(b * b for b in vec_b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
-
-
-def _embed_batch(
-    texts: list[str],
-    embed_model: str = DEFAULT_MODEL,
-    embed_url: str = DEFAULT_OLLAMA_EMBED_URL,
-) -> list[list[float]]:
-    """Call Ollama /api/embed to embed a batch of text strings."""
-    payload = {
-        "model": embed_model,
-        "input": texts,
-    }
-    try:
-        with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
-            resp = client.post(embed_url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            embeddings = data.get("embeddings", [])
-            if not embeddings or len(embeddings) != len(texts):
-                raise OllamaError("Failed to retrieve valid embeddings from Ollama.")
-            return embeddings
-    except httpx.HTTPError as e:
-        raise OllamaError(f"Embedding request failed: {e}")
-
-
-def semantic_search_vocab(
-    scenario_query: str,
-    vocab_entries: list[dict[str, Any]],
-    top_k: int = 5,
-    embed_model: str = DEFAULT_EMBED_MODEL,
-    fallback_model: str = DEFAULT_MODEL,
-    progress_callback: Callable[[int, int], None] | None = None,
-) -> list[dict[str, Any]]:
-    """Perform pure semantic vector search over stored vocab_entries for the user's scenario query.
-    
-    Caches embeddings in ~/.kontextloop/embeddings.json so indexing happens once and subsequent
-    searches execute in milliseconds.
-    """
-    active_embed_model = ensure_embed_model(embed_model=embed_model, fallback_model=fallback_model)
-    cache = load_embeddings()
-    cached_model = cache.get("__model__")
-    if cached_model and cached_model != active_embed_model:
-        cache = {}
-    cache["__model__"] = active_embed_model
-
-    missing_keys: list[str] = []
-    entry_keys: list[str] = []
-
-    for entry in vocab_entries:
-        de = entry.get("german", "").strip()
-        en = entry.get("english", "").strip()
-        key = f"{de} = {en}"
-        entry_keys.append(key)
-        if key not in cache:
-            missing_keys.append(key)
-
-    if missing_keys:
-        batch_size = 250
-        total_missing = len(missing_keys)
-        for start in range(0, total_missing, batch_size):
-            batch = missing_keys[start : start + batch_size]
-            vecs = _embed_batch(batch, embed_model=active_embed_model)
-            for k, v in zip(batch, vecs):
-                # Round floats to 4 decimals for compact, fast JSON cache
-                cache[k] = [round(x, 4) for x in v]
-            if progress_callback:
-                progress_callback(min(start + batch_size, total_missing), total_missing)
-        save_embeddings(cache)
-
-    query_vec = _embed_batch([scenario_query], embed_model=active_embed_model)[0]
-
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for entry, key in zip(vocab_entries, entry_keys):
-        vec = cache.get(key)
-        if isinstance(vec, list):
-            score = _cosine_similarity(query_vec, vec)
-            scored.append((score, entry))
-
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [item[1] for item in scored[:top_k]]
 
 
 def build_scenario_prompt(
@@ -295,20 +192,14 @@ Do not output any introductory or concluding meta-commentary."""
 
 def build_user_scenario_prompt(
     user_scenario: str,
-    target_entries: list[dict[str, Any]],
     level: str = "A1",
 ) -> str:
-    """Build a prompt for `--mode user` generating the most probable spoken German conversation
-    between the user ('Ich') and the subject(s) of the user's scenario, weaving in the semantically
-    matched vocabulary words from vocab.json, their level synonyms, and augmented scenario vocabulary.
+    """Build a prompt for `--mode user` generating relevant target vocabulary, level synonyms,
+    spoken context expressions, and the most probable spoken German conversation between
+    the user ('Ich') and the counterpart in the user's scenario.
     """
     norm_level = level.upper() if level.upper() in CEFR_SYNONYM_PROFILES else "A1"
     profile = CEFR_SYNONYM_PROFILES[norm_level]
-
-    vocab_list_str = ", ".join(
-        f"'{e.get('german', '')}' ({e.get('english', '')})" for e in target_entries
-    )
-    german_only_str = ", ".join(f"'{e.get('german', '')}'" for e in target_entries)
 
     return f"""You are an expert German dialogue writer and spoken-language coach.
 
@@ -316,21 +207,23 @@ USER'S CUSTOM SCENARIO:
 "{user_scenario}"
 
 Target CEFR Level: {norm_level} ({profile['register']})
-Matched Vocabulary from User's List: {vocab_list_str}
 
 YOUR TASK:
-Generate the most probable, authentic spoken German conversation between the user ("Ich") and the other person/subject in the scenario "{user_scenario}".
+Generate the most probable, authentic spoken German conversation between the user ("Ich") and the other person/counterpart in the scenario "{user_scenario}", along with the exact vocabulary needed for this scenario at CEFR {norm_level} level.
 
 LEXICAL & SPOKEN GERMAN REQUIREMENTS:
-1. ACTIVE MATCHED VOCABULARY: Weave the matched words from the user's list ({german_only_str}) naturally into the conversation.
-2. SYNONYMS ({norm_level}): Identify 3-4 level-appropriate ({norm_level}) German synonyms for the key matched vocabulary words and use them in the dialogue.
-3. AUGMENTED CONTEXT VOCABULARY ({norm_level}): Augment the lesson with 4-5 additional highly relevant spoken German words or conversational expressions specifically needed to talk through "{user_scenario}" at {norm_level} level, and actively use them in the dialogue.
-4. SPOKEN CADENCE: Write genuine, real-life spoken German between "Ich" (the user) and the counterpart (give the counterpart a realistic role/name, e.g. 'Vermieter Herr Weber', 'Ärztin Dr. Klein', 'Mechaniker Tom'), using natural spoken particles ('halt', 'eben', 'mal', 'eigentlich', 'ja', 'doch') and normalized sentence length.
+1. TARGET_VOCAB ({norm_level}): Select 4-5 core German vocabulary words (with articles for nouns, e.g. 'die Fahrkarte', and English meanings) that are most essential for "{user_scenario}" at {norm_level} level.
+2. SYNONYMS ({norm_level}): Provide 3-4 natural {norm_level}-level German synonyms or alternative ways of saying those core target words.
+3. DOMAIN_VOCAB ({norm_level}): Provide 3-4 additional practical spoken German phrases, insider terms, or conversational expressions used in this exact situation.
+4. ACTIVE USAGE & SPOKEN CADENCE: Write a 6-to-8 turn spoken German dialogue between "Ich" and the counterpart (give the counterpart a realistic role/name, e.g. 'Schalterbeamter Herr Müller', 'Vermieter Herr Weber', 'Ärztin Dr. Klein').
+   - Actively weave ALL items from TARGET_VOCAB, SYNONYMS, and DOMAIN_VOCAB naturally into the conversation!
+   - Use authentic spoken German with natural modal particles ('halt', 'eben', 'mal', 'eigentlich', 'ja', 'doch') and normalized sentence length.
 
 FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS (each header on a single line):
 DOMAIN: <Specific real-life domain of the user's scenario>
+TARGET_VOCAB: <German word 1> = <English meaning 1>; <German word 2> = <English meaning 2>; <German word 3> = <English meaning 3>; <German word 4> = <English meaning 4>
 SYNONYMS: <synonym1>, <synonym2>, <synonym3>
-DOMAIN_VOCAB: <Augmented German term 1> = <English meaning 1>; <Augmented German term 2> = <English meaning 2>; <Augmented German term 3> = <English meaning 3>; <Augmented German term 4> = <English meaning 4>
+DOMAIN_VOCAB: <Spoken expression/term 1> = <English meaning 1>; <Spoken expression/term 2> = <English meaning 2>; <Spoken expression/term 3> = <English meaning 3>
 THEME: <1-sentence summary of the spoken scenario between Ich and the counterpart>
 
 GERMAN CONVERSATION:
@@ -376,9 +269,10 @@ def parse_scenario_response(
     level: str,
     fallback_domain: str | None = None,
 ) -> ScenarioDialogue:
-    """Parse the raw LLM output into domain, theme, synonyms, domain_vocab, German dialogue, and English translation."""
+    """Parse the raw LLM output into domain, theme, target_vocab, synonyms, domain_vocab, German dialogue, and English translation."""
     domain = fallback_domain or "Real-Life Spoken Context"
     theme = "Authentic Spoken Conversation"
+    target_vocab: list[tuple[str, str]] = []
     synonyms: list[str] = []
     domain_vocab: list[tuple[str, str]] = []
     german_paragraphs: list[tuple[str, str]] = []
@@ -396,6 +290,12 @@ def parse_scenario_response(
             if parsed_dom:
                 domain = parsed_dom
             current_section = "domain"
+            continue
+        elif upper.startswith("TARGET_VOCAB:") or upper.startswith("TARGET VOCAB:"):
+            raw_tv = clean_header.split(":", 1)[1].strip()
+            if raw_tv:
+                target_vocab.extend(_parse_domain_vocab_line(raw_tv))
+            current_section = "target_vocab"
             continue
         elif upper.startswith("SYNONYMS:") or upper.startswith("LEVEL SYNONYMS:"):
             raw_syns = clean_header.split(":", 1)[1].strip()
@@ -425,8 +325,11 @@ def parse_scenario_response(
             current_section = "english"
             continue
 
-        # Handle multi-line bullets under SYNONYMS or DOMAIN_VOCAB
-        if current_section == "synonyms":
+        # Handle multi-line bullets under headers
+        if current_section == "target_vocab":
+            target_vocab.extend(_parse_domain_vocab_line(line))
+            continue
+        elif current_section == "synonyms":
             synonyms.extend([s.strip().lstrip("-•* ").replace("*", "") for s in re.split(r"[,;•]", line) if s.strip()])
             continue
         elif current_section == "domain_vocab":
@@ -460,6 +363,7 @@ def parse_scenario_response(
         domain=domain,
         theme=theme,
         level=level,
+        target_vocab=target_vocab,
         synonyms=synonyms,
         domain_vocab=domain_vocab,
         german_paragraphs=german_paragraphs,
@@ -542,15 +446,13 @@ def generate_scenario(
 
 def generate_user_scenario(
     user_scenario: str,
-    target_entries: list[dict[str, Any]],
     level: str = "A1",
     model: str = DEFAULT_MODEL,
     base_url: str = DEFAULT_OLLAMA_URL,
 ) -> ScenarioDialogue:
-    """Call Ollama local LLM to synthesize a user-specified spoken scenario using semantically matched vocab."""
+    """Call Ollama local LLM to synthesize a user-specified spoken scenario and its relevant vocabulary directly."""
     prompt = build_user_scenario_prompt(
         user_scenario=user_scenario,
-        target_entries=target_entries,
         level=level,
     )
     return _execute_prompt(prompt, level=level, fallback_domain=user_scenario, model=model, base_url=base_url)
@@ -558,11 +460,9 @@ def generate_user_scenario(
 
 def unload_model(
     model: str = DEFAULT_MODEL,
-    embed_model: str = DEFAULT_EMBED_MODEL,
     base_url: str = DEFAULT_OLLAMA_URL,
-    embed_url: str = DEFAULT_OLLAMA_EMBED_URL,
 ) -> None:
-    """Instruct Ollama to immediately unload both chat and embedding models from memory upon session end.
+    """Instruct Ollama to immediately unload the model from memory upon session end.
     
     If kloop spawned the background 'ollama serve' process, terminate it cleanly.
     """
@@ -570,7 +470,6 @@ def unload_model(
     try:
         with httpx.Client(timeout=5.0) as client:
             client.post(base_url, json={"model": model, "keep_alive": 0})
-            client.post(embed_url, json={"model": embed_model, "input": "", "keep_alive": 0})
     except Exception:
         pass
 
