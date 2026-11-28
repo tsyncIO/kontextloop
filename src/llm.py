@@ -200,7 +200,7 @@ def semantic_search_vocab(
             missing_keys.append(key)
 
     if missing_keys:
-        batch_size = 200
+        batch_size = 250
         total_missing = len(missing_keys)
         for start in range(0, total_missing, batch_size):
             batch = missing_keys[start : start + batch_size]
@@ -210,7 +210,7 @@ def semantic_search_vocab(
                 cache[k] = [round(x, 4) for x in v]
             if progress_callback:
                 progress_callback(min(start + batch_size, total_missing), total_missing)
-            save_embeddings(cache)
+        save_embeddings(cache)
 
     query_vec = _embed_batch([scenario_query], embed_model=active_embed_model)[0]
 
