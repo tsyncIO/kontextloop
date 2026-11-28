@@ -166,7 +166,7 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str | lis
         spk: SPEAKER_COLORS[i % len(SPEAKER_COLORS)] for i, spk in enumerate(speakers)
     }
 
-    # 2. German Conversation
+    # 2. Spoken German Conversation with Interleaved English Translation
     console.print(Rule(title="[bold green]Spoken German Conversation[/bold green]", style="green"))
     console.print(
         "[dim]Legend: [bold yellow]Target Vocab[/bold yellow]  |  "
@@ -174,7 +174,7 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str | lis
         "[bold bright_green]Domain Context Vocab[/bold bright_green][/dim]\n"
     )
 
-    for speaker, paragraph in scenario.german_paragraphs:
+    for idx, (speaker, paragraph) in enumerate(scenario.german_paragraphs):
         color = speaker_color_map.get(speaker, "cyan")
         highlighted_p = highlight_word_and_synonyms(
             paragraph,
@@ -183,15 +183,10 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str | lis
             scenario.domain_vocab,
         )
         console.print(f"  [bold {color}]{speaker}:[/bold {color}] {highlighted_p}")
+        if idx < len(scenario.english_paragraphs):
+            _, en_paragraph = scenario.english_paragraphs[idx]
+            console.print(f"      [dim]{escape(en_paragraph)}[/dim]")
         console.print()
-
-    # 3. English Translation
-    if scenario.english_paragraphs:
-        console.print(Rule(title="[dim]English Translation[/dim]", style="dim"))
-        console.print()
-        for speaker, paragraph in scenario.english_paragraphs:
-            console.print(f"  [dim][bold]{speaker}:[/bold] {escape(paragraph)}[/dim]")
-            console.print()
 
 
 def display_user_scenario_prompt() -> None:

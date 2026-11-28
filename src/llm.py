@@ -234,6 +234,22 @@ EN: <Exact 1-to-1 English translation of turn 2>
 Do not output any introductory or concluding meta-commentary."""
 
 
+def _clean_synonyms_list(raw_syns: str) -> list[str]:
+    """Clean raw synonym string, stripping 'word =' prefixes or parenthetical annotations."""
+    if "inflected form" in raw_syns.lower():
+        return []
+    if "=" in raw_syns and "," in raw_syns and raw_syns.index("=") < raw_syns.index(","):
+        raw_syns = raw_syns.split("=", 1)[1].strip()
+    items: list[str] = []
+    for s in re.split(r"[,;•]", raw_syns):
+        cleaned = s.strip().lstrip("-•* ").replace("*", "")
+        if "=" in cleaned:
+            cleaned = cleaned.split("=", 1)[0].strip()
+        if cleaned and not cleaned.lower().startswith("inflected"):
+            items.append(cleaned)
+    return items
+
+
 def _parse_domain_vocab_line(raw_vocab: str) -> list[tuple[str, str]]:
     """Parse 'term1 = meaning1; term2 = meaning2' into list of (german_term, english_meaning)."""
     items: list[tuple[str, str]] = []
@@ -295,7 +311,7 @@ def parse_scenario_response(
         elif upper.startswith("SYNONYMS:") or upper.startswith("LEVEL SYNONYMS:"):
             raw_syns = clean_header.split(":", 1)[1].strip()
             if raw_syns:
-                synonyms.extend([s.strip().replace("*", "") for s in re.split(r"[,;•]", raw_syns) if s.strip()])
+                synonyms.extend(_clean_synonyms_list(raw_syns))
             current_section = "synonyms"
             continue
         elif (
@@ -330,7 +346,7 @@ def parse_scenario_response(
             target_vocab.extend(_parse_domain_vocab_line(line))
             continue
         elif current_section == "synonyms":
-            synonyms.extend([s.strip().lstrip("-•* ").replace("*", "") for s in re.split(r"[,;•]", line) if s.strip()])
+            synonyms.extend(_clean_synonyms_list(line))
             continue
         elif current_section == "domain_vocab":
             domain_vocab.extend(_parse_domain_vocab_line(line))
