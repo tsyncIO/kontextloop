@@ -1,4 +1,4 @@
-"""Rich terminal display rendering for KontextLoop with triple highlighting (target word, synonyms, and domain vocab)."""
+"""Rich terminal display rendering for KontextLoop with triple highlighting (target words, synonyms, and domain vocab)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def get_core_word(german: str) -> str:
     """Extract the main target word to highlight (ignoring articles like 'der', 'die', 'das', or 'zu')."""
     cleaned = german.strip()
     lower = cleaned.lower()
-    for prefix in ("der ", "die ", "das ", "ein ", "eine ", "zu "):
+    for prefix in ("der ", "die ", "das ", "ein ", "eine ", "zu ", "(sich) ", "sich "):
         if lower.startswith(prefix):
             return cleaned[len(prefix):].strip()
     return cleaned
@@ -43,11 +43,11 @@ def _extract_stem(word: str) -> str:
 
 def highlight_word_and_synonyms(
     text: str,
-    target: str,
+    target: str | list[str],
     synonyms: list[str],
     domain_vocab: list[tuple[str, str]] | None = None,
 ) -> str:
-    """Highlight target word in bold yellow, level synonyms in bold cyan, and domain vocab in bold bright_green."""
+    """Highlight target word(s) in bold yellow, level synonyms in bold cyan, and domain vocab in bold bright_green."""
     escaped_text = escape(text)
 
     # 1. Highlight domain-specific spoken vocabulary in bold bright_green
@@ -67,18 +67,20 @@ def highlight_word_and_synonyms(
             syn_pattern = re.compile(rf"\b({re.escape(stem)}(?:[a-zäöüß]{{0,4}})?)\b", flags=re.IGNORECASE)
             escaped_text = syn_pattern.sub(r"[bold cyan]\1[/bold cyan]", escaped_text)
 
-    # 3. Highlight target word in bold yellow (takes highest precedence)
-    core_word = get_core_word(target)
-    if core_word:
-        stem = _extract_stem(core_word)
-        target_pattern = re.compile(rf"\b({re.escape(stem)}(?:[a-zäöüß]{{0,4}})?)\b", flags=re.IGNORECASE)
-        escaped_text = target_pattern.sub(r"[bold yellow]\1[/bold yellow]", escaped_text)
+    # 3. Highlight target word(s) in bold yellow (takes highest precedence)
+    targets = [target] if isinstance(target, str) else target
+    for t_word in targets:
+        core_word = get_core_word(t_word)
+        if core_word and len(core_word) >= 2:
+            stem = _extract_stem(core_word)
+            target_pattern = re.compile(rf"\b({re.escape(stem)}(?:[a-zäöüß]{{0,4}})?)\b", flags=re.IGNORECASE)
+            escaped_text = target_pattern.sub(r"[bold yellow]\1[/bold yellow]", escaped_text)
 
     return escaped_text
 
 
 def display_word_header(german: str, english: str) -> None:
-    """Render the word header panel with rounded border, large bold cyan word, and dim italic translation."""
+    """Render the single word header panel with rounded border, large bold cyan word, and dim italic translation."""
     spaced_word = " ".join(german)
     content = Text()
     content.append(f"{spaced_word}\n", style="bold cyan")
@@ -96,7 +98,31 @@ def display_word_header(german: str, english: str) -> None:
     console.print()
 
 
-def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str) -> None:
+def display_vocab_cluster_header(entries: list[dict[str, Any]]) -> None:
+    """Render a header panel showing the cluster of semantically matched vocabulary words for --mode user."""
+    content = Text()
+    content.append("Semantically Matched Target Vocabulary\n\n", style="bold cyan")
+    for idx, item in enumerate(entries):
+        de = item.get("german", "")
+        en = item.get("english", "")
+        content.append(f"{de}", style="bold yellow")
+        content.append(f" ({en})", style="dim italic")
+        if idx < len(entries) - 1:
+            content.append("   •   ", style="dim")
+
+    panel = Panel(
+        Align.center(content),
+        box=box.ROUNDED,
+        border_style="cyan",
+        padding=(1, 3),
+        expand=False,
+    )
+    console.print()
+    console.print(Align.center(panel))
+    console.print()
+
+
+def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str | list[str]) -> None:
     """Display the spoken scenario dialogue with CEFR badge, synonym cluster, context vocab bar, and translations."""
     # 1. Thematic Scenario & Vocabulary Banner
     scenario_info = Text()
@@ -107,7 +133,7 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str) -> N
     lvl_color = level_colors.get(scenario.level.upper(), "yellow")
     scenario_info.append(f"CEFR Level: [{scenario.level.upper()}]\n", style=f"bold {lvl_color}")
 
-    # Active level-calibrated synonyms of the target word
+    # Active level-calibrated synonyms of the target word(s)
     if scenario.synonyms:
         scenario_info.append(f"Level {scenario.level.upper()} Synonyms: ", style="bold cyan")
         scenario_info.append(" • ".join(scenario.synonyms) + "\n", style="bold white")
@@ -142,7 +168,7 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str) -> N
     # 2. German Conversation
     console.print(Rule(title="[bold green]Spoken German Conversation[/bold green]", style="green"))
     console.print(
-        "[dim]Legend: [bold yellow]Target Word[/bold yellow]  |  "
+        "[dim]Legend: [bold yellow]Target Vocab[/bold yellow]  |  "
         "[bold cyan]Level Synonyms[/bold cyan]  |  "
         "[bold bright_green]Domain Context Vocab[/bold bright_green][/dim]\n"
     )
@@ -167,9 +193,19 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str) -> N
             console.print()
 
 
-def display_navigation_prompt() -> None:
+def display_user_scenario_prompt() -> None:
+    """Display the natural-language scenario input prompt for --mode user."""
+    console.print()
+    console.print("  [bold cyan]Describe your real-life scenario[/bold cyan] [dim](or 'q' to quit)[/dim]: ", end="")
+
+
+def display_navigation_prompt(mode: str = "auto") -> None:
     """Display the interactive navigation prompt with level adaptation options."""
-    console.print("  [dim][Enter][/dim] next word  [dim][1][/dim] A1  [dim][2][/dim] B1  [dim][3][/dim] B2  [dim][4][/dim] C1  [dim][q][/dim] quit: ", end="")
+    next_label = "next scenario" if mode == "user" else "next word"
+    console.print(
+        f"  [dim][Enter][/dim] {next_label}  [dim][1][/dim] A1  [dim][2][/dim] B1  [dim][3][/dim] B2  [dim][4][/dim] C1  [dim][q][/dim] quit: ",
+        end="",
+    )
 
 
 def display_session_summary(words_seen: int, elapsed_seconds: float) -> None:
