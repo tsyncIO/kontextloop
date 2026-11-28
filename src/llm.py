@@ -170,20 +170,20 @@ LEXICAL & SPOKEN GERMAN REQUIREMENTS:
    - The 3-4 listed {norm_level} synonyms of '{german}'
    - The 3-4 listed {norm_level} domain context vocabulary terms
 
-FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS:
+FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS (each header on a single line, using realistic German character first names instead of Speaker1/Speaker2):
 DOMAIN: <Specific real-life domain name>
 SYNONYMS: <synonym1>, <synonym2>, <synonym3>
 DOMAIN_VOCAB: <German domain term 1> = <English meaning 1>; <German domain term 2> = <English meaning 2>; <German domain term 3> = <English meaning 3>
 THEME: <1-sentence specific spoken scenario and the 2 characters>
 
 GERMAN CONVERSATION:
-Speaker1: <Spoken German dialogue turn>
-Speaker2: <Spoken German dialogue turn>
+<Name1>: <Spoken German dialogue turn>
+<Name2>: <Spoken German dialogue turn>
 ...
 
 ENGLISH TRANSLATION:
-Speaker1: <Natural spoken English translation>
-Speaker2: <Natural spoken English translation>
+<Name1>: <Natural spoken English translation>
+<Name2>: <Natural spoken English translation>
 ...
 
 Do not output any introductory or concluding meta-commentary."""
@@ -195,7 +195,7 @@ def _parse_domain_vocab_line(raw_vocab: str) -> list[tuple[str, str]]:
     # Split on semicolons first; if none, split on commas
     chunks = raw_vocab.split(";") if ";" in raw_vocab else raw_vocab.split(",")
     for chunk in chunks:
-        cleaned = chunk.strip().replace("*", "")
+        cleaned = chunk.strip().lstrip("-•* ").replace("*", "")
         if not cleaned:
             continue
         if "=" in cleaned:
@@ -239,23 +239,42 @@ def parse_scenario_response(
             parsed_dom = clean_header.split(":", 1)[1].strip().replace("*", "")
             if parsed_dom:
                 domain = parsed_dom
+            current_section = "domain"
             continue
-        elif upper.startswith("SYNONYMS:"):
+        elif upper.startswith("SYNONYMS:") or upper.startswith("LEVEL SYNONYMS:"):
             raw_syns = clean_header.split(":", 1)[1].strip()
-            synonyms = [s.strip().replace("*", "") for s in re.split(r"[,;•]", raw_syns) if s.strip()]
+            if raw_syns:
+                synonyms.extend([s.strip().replace("*", "") for s in re.split(r"[,;•]", raw_syns) if s.strip()])
+            current_section = "synonyms"
             continue
-        elif upper.startswith("DOMAIN_VOCAB:") or upper.startswith("DOMAIN VOCAB:") or upper.startswith("CONTEXT_VOCAB:"):
+        elif (
+            upper.startswith("DOMAIN_VOCAB:")
+            or upper.startswith("DOMAIN VOCAB:")
+            or upper.startswith("CONTEXT_VOCAB:")
+            or upper.startswith("CONTEXT VOCAB:")
+        ):
             raw_vocab = clean_header.split(":", 1)[1].strip()
-            domain_vocab = _parse_domain_vocab_line(raw_vocab)
+            if raw_vocab:
+                domain_vocab.extend(_parse_domain_vocab_line(raw_vocab))
+            current_section = "domain_vocab"
             continue
-        elif upper.startswith("THEME:"):
+        elif upper.startswith("THEME:") or upper.startswith("SCENARIO:"):
             theme = clean_header.split(":", 1)[1].strip().replace("*", "")
+            current_section = "theme"
             continue
-        elif "GERMAN CONVERSATION:" in upper or "GERMAN DIALOGUE:" in upper:
+        elif "GERMAN CONVERSATION" in upper or "GERMAN DIALOGUE" in upper:
             current_section = "german"
             continue
-        elif "ENGLISH TRANSLATION:" in upper or "ENGLISH:" in upper:
+        elif "ENGLISH TRANSLATION" in upper or upper.startswith("ENGLISH:"):
             current_section = "english"
+            continue
+
+        # Handle multi-line bullets under SYNONYMS or DOMAIN_VOCAB
+        if current_section == "synonyms":
+            synonyms.extend([s.strip().lstrip("-•* ").replace("*", "") for s in re.split(r"[,;•]", line) if s.strip()])
+            continue
+        elif current_section == "domain_vocab":
+            domain_vocab.extend(_parse_domain_vocab_line(line))
             continue
 
         if ":" in line and current_section in ("german", "english"):

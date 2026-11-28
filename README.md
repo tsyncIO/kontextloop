@@ -6,32 +6,29 @@
   <img src="assets/demo.gif" alt="KontextLoop Demo" width="580" />
 </p>
 
-KontextLoop (`kloop`) is an offline Python terminal application designed for contextual German language acquisition. Instead of dry flashcards or generic textbook exercises, KontextLoop pairs a local LLM runtime (via Ollama) with a Rich terminal interface to immerse learners in **substantive, full-spectrum 2-person dialogues** across diverse real-world domains with **interactive CEFR level switching and target-word synonym progression**.
+KontextLoop (`kloop`) is an offline Python terminal application designed for contextual German language acquisition. Instead of dry flashcards or static textbook tropes, KontextLoop pairs a local LLM runtime (via Ollama) with a Rich terminal interface to immerse learners in **authentic, spoken real-life 2-person dialogues** across dynamically chosen real-life domains with **interactive CEFR level switching, target-word synonym progression, and domain-specific context vocabulary**.
 
 ---
 
 ## Highlights
 
-- **Target-Word Synonym Progression (A1 $\rightarrow$ C1):**
-  - For any target word, discover its exact level-appropriate synonyms in authentic action!
-  - Example for **`die Wohnung`**:
-    - **A1:** *das Appartement • die Wohnungstube • der Wohnbereich • das Haus*
-    - **B2:** *das Domizil • die Bleibe • der Wohnort • das Quartier*
-  - Dedicated **Synonym Cluster Bar** displayed right on the scenario banner.
+- **Dynamic LLM Real-Life Spoken Domains:**
+  - Zero static or hardcoded domain limits — for every word in your [`vocab.txt`](file:///home/tmdt-user/tanvir/kontextloop/vocab.txt), the LLM dynamically selects a fresh, vivid real-life spoken domain where that word is naturally used (backed by an anti-repetition session memory list).
+  - Dialogues are engineered for **authentic spoken German** featuring natural modal particles (*halt, eben, mal, eigentlich, ja, doch*) and oral cadence rather than stiff written prose.
+- **Target-Word Synonym Progression & Spoken Domain Context Vocab (A1 $\rightarrow$ C1):**
+  - For your picked target word, discover **both** its level-calibrated synonyms **and** 3–4 bonus spoken expressions belonging to that domain (`Context Vocab`), complete with English meanings.
+  - Both the target word's synonyms and the domain context vocabulary adapt dynamically when you switch CEFR levels!
 - **Interactive In-Session Level Switching:**
   - Dynamic navigation prompt:
-    ```
+    ```text
     [Enter] next word  [1] A1  [2] B1  [3] B2  [4] C1  [q] quit
     ```
-  - Seamlessly adapt the current scene and characters to a higher or lower synonym register with a single keypress!
-- **Dual Visual Highlighting:**
-  - **Bold Yellow**: Target word and its inflected forms.
-  - **Bold Cyan**: Level-adapted synonyms actively used in the dialogue.
-  - Distinct speaker badges with individual color palettes.
-  - Complete, nuanced English translations displayed in **dim/gray** below the German conversation.
-- **Full-Spectrum Real-World Scenarios:**
-  - Moves far beyond cliché textbook tropes (*"im Supermarkt"*, *"am Bahnhof"*).
-  - Dynamically steers dialogues across an expansive spectrum of human reality: heavy trades & industrial logistics, clinical emergency medicine, investigative legal disputes, deep-sea & empirical research, acoustic engineering, intimate family dynamics, archival preservation, and urban subcultures.
+  - Seamlessly adapt the current scene and characters to a higher or lower synonym and domain-vocab register with a single keypress!
+- **Triple Visual Highlighting:**
+  - **Bold Yellow**: Your target word (from `vocab.txt`) and its inflected forms.
+  - **Bold Cyan**: Level-adapted synonyms of your target word.
+  - **Bold Bright Green**: Bonus spoken vocabulary belonging to the picked domain.
+  - Distinct speaker badges and complete English translations rendered in **dim/gray** below the German conversation.
 - **Embedded Lifecycle Management:**
   - **Auto-Serve:** Automatically launches `ollama serve` in the background if the service is not currently running.
   - **Zero RAM Leak:** Immediately unloads the model from memory upon session exit (`keep_alive: 0`) to free 100% of RAM/VRAM.
@@ -91,7 +88,7 @@ UV_PROJECT_ENVIRONMENT=/tmp/kontextloop-venv uv run kloop session --level B2
 
 During the session:
 - Press **`Enter`** to advance to the next word scenario.
-- Press **`1`** for **A1**, **`2`** for **B1**, **`3`** for **B2**, or **`4`** for **C1** to adapt the current scene's synonyms!
+- Press **`1`** for **A1**, **`2`** for **B1**, **`3`** for **B2**, or **`4`** for **C1** to adapt the current scene's synonyms and domain context vocabulary!
 - Press **`q`** to quit anytime and view your session summary.
 
 ---
@@ -118,9 +115,9 @@ kontextloop/
 ├── vocab.txt             # Sample vocabulary
 └── src/
     ├── __init__.py       # Package marker
-    ├── main.py           # CLI routing, interactive level switcher, and session controller
+    ├── main.py           # CLI routing, anti-repetition domain memory, and interactive level switcher
     ├── ingestion.py      # Delimiter parsing and grammar normalization
     ├── storage.py        # ~/.kontextloop/vocab.json persistence layer
-    ├── llm.py            # Target-word synonym engine, full-spectrum prompt generator, Ollama client, auto-serve, and unload manager
-    └── display.py        # Rich terminal panels, tables, synonym cluster bars, dual highlighting, and navigation prompt
+    ├── llm.py            # Dynamic spoken domain engine, synonym & context-vocab generator, Ollama lifecycle manager
+    └── display.py        # Rich terminal panels, tables, context vocab bars, and triple highlighting
 ```
