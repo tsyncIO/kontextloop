@@ -1,4 +1,4 @@
-"""Rich terminal display rendering for KontextLoop with target-word and synonym highlighting."""
+"""Rich terminal display rendering for KontextLoop with triple highlighting (target word, synonyms, and domain vocab)."""
 
 from __future__ import annotations
 
@@ -27,30 +27,51 @@ def get_core_word(german: str) -> str:
     """Extract the main target word to highlight (ignoring articles like 'der', 'die', 'das', or 'zu')."""
     cleaned = german.strip()
     lower = cleaned.lower()
-    for prefix in ("der ", "die ", "das ", "zu "):
+    for prefix in ("der ", "die ", "das ", "ein ", "eine ", "zu "):
         if lower.startswith(prefix):
             return cleaned[len(prefix):].strip()
     return cleaned
 
 
-def highlight_word_and_synonyms(text: str, target: str, synonyms: list[str]) -> str:
-    """Highlight target word in bold yellow and its level synonyms in bold cyan."""
+def _extract_stem(word: str) -> str:
+    """Extract the root stem of a German word for inflection matching."""
+    core = get_core_word(word)
+    if len(core) > 4 and core.lower().endswith("en"):
+        return core[:-2]
+    return core
+
+
+def highlight_word_and_synonyms(
+    text: str,
+    target: str,
+    synonyms: list[str],
+    domain_vocab: list[tuple[str, str]] | None = None,
+) -> str:
+    """Highlight target word in bold yellow, level synonyms in bold cyan, and domain vocab in bold bright_green."""
     escaped_text = escape(text)
 
-    # 1. Highlight level-adapted synonyms in bold cyan
+    # 1. Highlight domain-specific spoken vocabulary in bold bright_green
+    if domain_vocab:
+        for de_term, _ in domain_vocab:
+            core_dom = get_core_word(de_term)
+            if len(core_dom) > 2:
+                stem = _extract_stem(core_dom)
+                dom_pattern = re.compile(rf"\b({re.escape(stem)}(?:[a-zäöüß]{{0,4}})?)\b", flags=re.IGNORECASE)
+                escaped_text = dom_pattern.sub(r"[bold bright_green]\1[/bold bright_green]", escaped_text)
+
+    # 2. Highlight level-adapted synonyms in bold cyan
     for syn in synonyms:
         core_syn = get_core_word(syn)
         if len(core_syn) > 2:
-            stem = core_syn[:-2] if len(core_syn) > 4 and core_syn.lower().endswith("en") else core_syn
+            stem = _extract_stem(core_syn)
             syn_pattern = re.compile(rf"\b({re.escape(stem)}(?:[a-zäöüß]{{0,4}})?)\b", flags=re.IGNORECASE)
             escaped_text = syn_pattern.sub(r"[bold cyan]\1[/bold cyan]", escaped_text)
 
-    # 2. Highlight target word in bold yellow (takes precedence)
+    # 3. Highlight target word in bold yellow (takes highest precedence)
     core_word = get_core_word(target)
     if core_word:
-        stem = core_word[:-2] if len(core_word) > 4 and core_word.lower().endswith("en") else core_word
+        stem = _extract_stem(core_word)
         target_pattern = re.compile(rf"\b({re.escape(stem)}(?:[a-zäöüß]{{0,4}})?)\b", flags=re.IGNORECASE)
-        # Avoid replacing tags themselves
         escaped_text = target_pattern.sub(r"[bold yellow]\1[/bold yellow]", escaped_text)
 
     return escaped_text
@@ -76,8 +97,8 @@ def display_word_header(german: str, english: str) -> None:
 
 
 def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str) -> None:
-    """Display the full-spectrum scenario dialogue with CEFR badge, synonym cluster, highlighted dialogue, and English translation."""
-    # 1. Thematic Scenario & Synonym Banner
+    """Display the spoken scenario dialogue with CEFR badge, synonym cluster, context vocab bar, and translations."""
+    # 1. Thematic Scenario & Vocabulary Banner
     scenario_info = Text()
     scenario_info.append("Domain: ", style="bold magenta")
     scenario_info.append(f"{scenario.domain}   ", style="white")
@@ -86,10 +107,18 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str) -> N
     lvl_color = level_colors.get(scenario.level.upper(), "yellow")
     scenario_info.append(f"CEFR Level: [{scenario.level.upper()}]\n", style=f"bold {lvl_color}")
 
-    # Active level-calibrated synonyms
+    # Active level-calibrated synonyms of the target word
     if scenario.synonyms:
         scenario_info.append(f"Level {scenario.level.upper()} Synonyms: ", style="bold cyan")
         scenario_info.append(" • ".join(scenario.synonyms) + "\n", style="bold white")
+
+    # Active spoken domain context vocabulary
+    if scenario.domain_vocab:
+        scenario_info.append(f"Context Vocab ({scenario.level.upper()}): ", style="bold bright_green")
+        formatted_vocab = [
+            f"{de} ({en})" if en else de for de, en in scenario.domain_vocab
+        ]
+        scenario_info.append(" • ".join(formatted_vocab) + "\n", style="white")
 
     scenario_info.append("Scenario: ", style="bold cyan")
     scenario_info.append(f"{scenario.theme}", style="italic white")
@@ -111,12 +140,21 @@ def display_scenario_dialogue(scenario: ScenarioDialogue, target_word: str) -> N
     }
 
     # 2. German Conversation
-    console.print(Rule(title="[bold green]German Conversation[/bold green]", style="green"))
-    console.print("[dim]Legend: [bold yellow]Target Word[/bold yellow]  |  [bold cyan]Level Synonyms[/bold cyan][/dim]\n")
+    console.print(Rule(title="[bold green]Spoken German Conversation[/bold green]", style="green"))
+    console.print(
+        "[dim]Legend: [bold yellow]Target Word[/bold yellow]  |  "
+        "[bold cyan]Level Synonyms[/bold cyan]  |  "
+        "[bold bright_green]Domain Context Vocab[/bold bright_green][/dim]\n"
+    )
 
     for speaker, paragraph in scenario.german_paragraphs:
         color = speaker_color_map.get(speaker, "cyan")
-        highlighted_p = highlight_word_and_synonyms(paragraph, target_word, scenario.synonyms)
+        highlighted_p = highlight_word_and_synonyms(
+            paragraph,
+            target_word,
+            scenario.synonyms,
+            scenario.domain_vocab,
+        )
         console.print(f"  [bold {color}]{speaker}:[/bold {color}] {highlighted_p}")
         console.print()
 

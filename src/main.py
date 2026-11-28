@@ -84,6 +84,7 @@ def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str
 
     start_time = time.time()
     words_seen = 0
+    recent_domains: list[str] = []
 
     try:
         for idx, entry in enumerate(session_words, start=1):
@@ -94,10 +95,20 @@ def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str
 
             with console.status(f"[bold cyan]Synthesizing {level.upper()} scenario for '{german}'...[/bold cyan]"):
                 try:
-                    scenario = generate_scenario(german, english, pos, level=level, model=model)
+                    scenario = generate_scenario(
+                        german,
+                        english,
+                        pos,
+                        level=level,
+                        recent_domains=recent_domains,
+                        model=model,
+                    )
                 except OllamaError as err:
                     display_error(str(err))
                     return
+
+            if scenario.domain and scenario.domain not in recent_domains:
+                recent_domains.append(scenario.domain)
 
             display_word_header(german, english)
             display_scenario_dialogue(scenario, german)

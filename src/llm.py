@@ -1,9 +1,7 @@
-"""Ollama HTTP client and target-word synonym spectrum engine for KontextLoop."""
+"""Ollama HTTP client, dynamic real-life spoken domain engine, and synonym/context-vocab generator for KontextLoop."""
 
 from __future__ import annotations
 
-import os
-import random
 import re
 import shutil
 import subprocess
@@ -21,52 +19,38 @@ REQUEST_TIMEOUT = 120.0
 # Tracks subprocess if spawned by this session
 _SPAWNED_OLLAMA_PROC: subprocess.Popen[Any] | None = None
 
-# Full-spectrum domains spanning the complete reality of human interaction
-SPECTRUM_DOMAINS = [
-    "Industrial Engineering, Heavy Trades & Infrastructure Logistics",
-    "Empirical Sciences, Field Research & Technical Discovery",
-    "High-Stakes Law, Civic Governance & Investigative Inquiries",
-    "Medicine, Clinical Triage & Emergency Response",
-    "Artistic Direction, Acoustic Engineering, Literature & Design",
-    "Deep Interpersonal Realism, Family Heritage & Psychological Dynamics",
-    "Subcultures, Urban Street Realism & Community Micro-Economies",
-    "Agriculture, Environmental Ecology & Wilderness Management",
-    "Academic Debates, Philosophy, Ethics & Archival Preservation",
-    "Maritime Navigation, Aviation Dispatch & Long-Haul Transport",
-]
-
-# CEFR synonym tiers for the target word itself:
+# CEFR spoken profiles calibrating both target-word synonyms and domain-specific spoken vocabulary
 CEFR_SYNONYM_PROFILES: dict[str, dict[str, str]] = {
     "A1": {
-        "register": "Elementary & Basic Synonyms",
+        "register": "Elementary Spoken & Everyday Core",
         "synonym_rule": (
-            "Identify 2-3 most basic, everyday synonyms or replacement phrases for the target word '{german}' "
-            "(e.g. simple high-frequency verbs/nouns that an A1/A2 learner uses in basic communication). "
-            "In the dialogue, use '{german}' and actively use these basic synonyms."
+            "Identify 2-3 basic, high-frequency spoken synonyms or simple everyday alternatives for '{german}'. "
+            "Also select 3-4 essential, foundational spoken vocabulary words belonging to this domain (A1/A2 level). "
+            "Use natural, simple spoken German sentences."
         ),
     },
     "B1": {
-        "register": "Standard Intermediate Synonyms",
+        "register": "Natural Conversational Spoken",
         "synonym_rule": (
-            "Identify 3-4 natural intermediate German synonyms for the target word '{german}' "
-            "(solid everyday communicative synonyms used by native speakers in general conversation). "
-            "In the dialogue, use '{german}' and actively employ these intermediate synonyms across the turns."
+            "Identify 3-4 natural intermediate spoken synonyms for '{german}' used in daily conversation. "
+            "Also select 3-4 practical spoken domain vocabulary words or routine expressions from this setting (B1 level). "
+            "Use authentic spoken German with conversational particles (e.g., 'mal', 'ja', 'eigentlich', 'halt')."
         ),
     },
     "B2": {
-        "register": "Advanced Nuanced & Professional Synonyms",
+        "register": "Fluent Situational & Insider Spoken",
         "synonym_rule": (
-            "Identify 3-4 advanced, professional, and precise synonyms for the target word '{german}' "
-            "(idiomatic, formal, and specialized terms used in sophisticated workplace or intellectual discussions). "
-            "In the dialogue, showcase '{german}' and actively demonstrate how these B2 synonyms replace and enrich the target concept."
+            "Identify 3-4 nuanced, expressive, or professional spoken synonyms for '{german}' (B2 level). "
+            "Also select 3-4 authentic domain-specific spoken terms, insider collocations, or idiomatic expressions "
+            "naturally spoken by people in this domain. Maintain natural spoken cadence and modal particles ('eben', 'doch', 'sowieso')."
         ),
     },
     "C1": {
-        "register": "Elevated Academic & Stylistic Synonyms",
+        "register": "High-Register & Idiomatic Native Spoken",
         "synonym_rule": (
-            "Identify 3-4 elevated, formal, academic, or literary synonyms for the target word '{german}' "
-            "(distinguished, rhetorically precise, and nuanced German terms). "
-            "In the dialogue, feature '{german}' and weave these elevated C1 synonyms into the characters' speech."
+            "Identify 3-4 elevated, high-precision, or idiomatic spoken synonyms for '{german}' (C1 level). "
+            "Also select 3-4 sophisticated domain-specific expressions, specialized jargon, or native spoken idioms from this field. "
+            "Keep the dialogue authentic to how experts or articulate native speakers actually talk in real life."
         ),
     },
 }
@@ -78,11 +62,12 @@ class OllamaError(Exception):
 
 @dataclass
 class ScenarioDialogue:
-    """Represents a rich, full-spectrum dialogue scenario with target word and synonyms."""
+    """Represents a spoken real-life dialogue scenario with target word, level synonyms, and domain vocab."""
     domain: str
     theme: str
     level: str
     synonyms: list[str] = field(default_factory=list)  # Active synonyms of target word
+    domain_vocab: list[tuple[str, str]] = field(default_factory=list)  # [(German term, English meaning)]
     german_paragraphs: list[tuple[str, str]] = field(default_factory=list)  # (Speaker, Text)
     english_paragraphs: list[tuple[str, str]] = field(default_factory=list)  # (Speaker, Text)
 
@@ -141,64 +126,105 @@ def build_scenario_prompt(
     english: str,
     pos: str,
     level: str = "B1",
+    recent_domains: list[str] | None = None,
     fixed_domain: str | None = None,
     fixed_theme: str | None = None,
-) -> tuple[str, str, str | None]:
-    """Build a prompt generating a dialogue specifically showcasing target word synonyms at CEFR level.
-    
-    Returns:
-        tuple[prompt, selected_domain, fixed_theme]
+) -> str:
+    """Build a single-shot prompt where the LLM dynamically selects a real-life spoken domain
+    and generates spoken German dialogue with target-word synonyms and domain context vocabulary.
     """
-    selected_domain = fixed_domain or random.choice(SPECTRUM_DOMAINS)
     norm_level = level.upper() if level.upper() in CEFR_SYNONYM_PROFILES else "B1"
     profile = CEFR_SYNONYM_PROFILES[norm_level]
+    synonym_instruction = profile["synonym_rule"].format(german=german)
 
-    scenario_instruction = (
-        f"Maintain the exact premise/characters: '{fixed_theme}', but adapt the conversation to CEFR {norm_level} level."
-        if fixed_theme
-        else f"Create an authentic scenario within: {selected_domain}."
-    )
+    if fixed_domain and fixed_theme:
+        domain_instruction = (
+            f"Keep the exact domain '{fixed_domain}' and scenario/characters '{fixed_theme}', "
+            f"but adapt the spoken dialogue, target-word synonyms, and domain context vocabulary to CEFR {norm_level}."
+        )
+    else:
+        avoid_str = ""
+        if recent_domains:
+            avoid_str = f" Do NOT repeat or overlap with these recently used domains: {', '.join(recent_domains[-8:])}."
+        domain_instruction = (
+            "Dynamically pick a specific, vivid, real-life spoken domain where people naturally use "
+            f"'{german}' in authentic conversation (e.g., workplace shift handovers, craft/workshop troubleshooting, "
+            "municipal or neighborhood disputes, medical triage, backstage live event coordination, "
+            "family estate discussions, apartment subletting, kitchen prep, field engineering, etc. — "
+            f"avoid cliché tourist textbook tropes).{avoid_str}"
+        )
 
-    prompt = f"""You are an elite German lexicographer and dramatic scriptwriter helping learners master synonyms in context.
+    return f"""You are an expert German dialogue writer and spoken-language coach.
 
 Target Word: {german} (English meaning: {english}, Part of speech: {pos})
-Target CEFR Difficulty Level: {norm_level} ({profile['register']})
-Domain Focus: {selected_domain}
+Target CEFR Level: {norm_level} ({profile['register']})
 
-PRIMARY GOAL:
-Teach the learner how the target concept '{german}' is expressed at the {norm_level} level using level-appropriate synonyms.
+DOMAIN & SCENARIO SELECTION:
+{domain_instruction}
 
-REQUIREMENTS:
-1. SYNONYMS: Provide 3-4 German synonyms or exact equivalent phrases for '{german}' that belong to the {norm_level} tier.
-2. THEME: 1-sentence description of the scenario ({scenario_instruction}).
-3. GERMAN CONVERSATION: Write a 6-to-8 turn dialogue between 2 characters.
-   - The speakers must use the target word '{german}' AND actively use the 3-4 identified {norm_level} synonyms in natural context.
-   - Keep overall dialogue turn lengths natural, realistic, and normalized.
-4. ENGLISH TRANSLATION: Provide the complete matching English translation preserving the subtle distinctions of each synonym.
+LEXICAL & SPOKEN GERMAN REQUIREMENTS:
+1. {synonym_instruction}
+2. SPOKEN CADENCE: Write genuine, real-life spoken German — how people actually talk out loud to each other (using natural spoken particles like 'halt', 'eben', 'mal', 'eigentlich', 'ja', 'doch' and oral sentence rhythm, NOT stiff bookish written prose). Keep sentence lengths balanced and normalized.
+3. ACTIVE USAGE: In the 6-to-8 turn 2-person conversation, the speakers MUST naturally use:
+   - The target word '{german}' (or its inflected forms)
+   - The 3-4 listed {norm_level} synonyms of '{german}'
+   - The 3-4 listed {norm_level} domain context vocabulary terms
 
-FORMAT YOUR RESPONSE EXACTLY AS FOLLOWS:
+FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS:
+DOMAIN: <Specific real-life domain name>
 SYNONYMS: <synonym1>, <synonym2>, <synonym3>
-THEME: <1-sentence specific scenario and characters>
+DOMAIN_VOCAB: <German domain term 1> = <English meaning 1>; <German domain term 2> = <English meaning 2>; <German domain term 3> = <English meaning 3>
+THEME: <1-sentence specific spoken scenario and the 2 characters>
 
 GERMAN CONVERSATION:
-Speaker1: <German dialogue turn>
-Speaker2: <German dialogue turn>
+Speaker1: <Spoken German dialogue turn>
+Speaker2: <Spoken German dialogue turn>
 ...
 
 ENGLISH TRANSLATION:
-Speaker1: <English translation>
-Speaker2: <English translation>
+Speaker1: <Natural spoken English translation>
+Speaker2: <Natural spoken English translation>
 ...
 
 Do not output any introductory or concluding meta-commentary."""
 
-    return prompt, selected_domain, fixed_theme
+
+def _parse_domain_vocab_line(raw_vocab: str) -> list[tuple[str, str]]:
+    """Parse 'term1 = meaning1; term2 = meaning2' into list of (german_term, english_meaning)."""
+    items: list[tuple[str, str]] = []
+    # Split on semicolons first; if none, split on commas
+    chunks = raw_vocab.split(";") if ";" in raw_vocab else raw_vocab.split(",")
+    for chunk in chunks:
+        cleaned = chunk.strip().replace("*", "")
+        if not cleaned:
+            continue
+        if "=" in cleaned:
+            de, en = cleaned.split("=", 1)
+            items.append((de.strip(), en.strip()))
+        elif " - " in cleaned:
+            de, en = cleaned.split(" - ", 1)
+            items.append((de.strip(), en.strip()))
+        elif ":" in cleaned:
+            de, en = cleaned.split(":", 1)
+            items.append((de.strip(), en.strip()))
+        elif "(" in cleaned and cleaned.endswith(")"):
+            de, en = cleaned.split("(", 1)
+            items.append((de.strip(), en[:-1].strip()))
+        else:
+            items.append((cleaned, ""))
+    return [(de, en) for de, en in items if de]
 
 
-def parse_scenario_response(text: str, domain: str, level: str) -> ScenarioDialogue:
-    """Parse the raw LLM output into theme, synonyms, German dialogue paragraphs, and English translations."""
-    theme = f"Real-World Context ({domain})"
+def parse_scenario_response(
+    text: str,
+    level: str,
+    fallback_domain: str | None = None,
+) -> ScenarioDialogue:
+    """Parse the raw LLM output into domain, theme, synonyms, domain_vocab, German dialogue, and English translation."""
+    domain = fallback_domain or "Real-Life Spoken Context"
+    theme = "Authentic Spoken Conversation"
     synonyms: list[str] = []
+    domain_vocab: list[tuple[str, str]] = []
     german_paragraphs: list[tuple[str, str]] = []
     english_paragraphs: list[tuple[str, str]] = []
 
@@ -206,13 +232,24 @@ def parse_scenario_response(text: str, domain: str, level: str) -> ScenarioDialo
     current_section = "preamble"
 
     for line in lines:
-        upper = line.upper()
-        if upper.startswith("SYNONYMS:"):
-            raw_syns = line.split(":", 1)[1].strip()
+        clean_header = line.lstrip("*#- ")
+        upper = clean_header.upper()
+
+        if upper.startswith("DOMAIN:"):
+            parsed_dom = clean_header.split(":", 1)[1].strip().replace("*", "")
+            if parsed_dom:
+                domain = parsed_dom
+            continue
+        elif upper.startswith("SYNONYMS:"):
+            raw_syns = clean_header.split(":", 1)[1].strip()
             synonyms = [s.strip().replace("*", "") for s in re.split(r"[,;•]", raw_syns) if s.strip()]
             continue
+        elif upper.startswith("DOMAIN_VOCAB:") or upper.startswith("DOMAIN VOCAB:") or upper.startswith("CONTEXT_VOCAB:"):
+            raw_vocab = clean_header.split(":", 1)[1].strip()
+            domain_vocab = _parse_domain_vocab_line(raw_vocab)
+            continue
         elif upper.startswith("THEME:"):
-            theme = line.split(":", 1)[1].strip()
+            theme = clean_header.split(":", 1)[1].strip().replace("*", "")
             continue
         elif "GERMAN CONVERSATION:" in upper or "GERMAN DIALOGUE:" in upper:
             current_section = "german"
@@ -221,7 +258,7 @@ def parse_scenario_response(text: str, domain: str, level: str) -> ScenarioDialo
             current_section = "english"
             continue
 
-        if ":" in line:
+        if ":" in line and current_section in ("german", "english"):
             parts = line.split(":", 1)
             speaker = parts[0].strip().replace("*", "")
             content = parts[1].strip()
@@ -249,6 +286,7 @@ def parse_scenario_response(text: str, domain: str, level: str) -> ScenarioDialo
         theme=theme,
         level=level,
         synonyms=synonyms,
+        domain_vocab=domain_vocab,
         german_paragraphs=german_paragraphs,
         english_paragraphs=english_paragraphs,
     )
@@ -259,14 +297,21 @@ def generate_scenario(
     english: str,
     pos: str,
     level: str = "B1",
+    recent_domains: list[str] | None = None,
     fixed_domain: str | None = None,
     fixed_theme: str | None = None,
     model: str = DEFAULT_MODEL,
     base_url: str = DEFAULT_OLLAMA_URL,
 ) -> ScenarioDialogue:
-    """Call Ollama local LLM to synthesize a full-spectrum dialogue showcasing level-adapted synonyms."""
-    prompt, domain, _ = build_scenario_prompt(
-        german, english, pos, level=level, fixed_domain=fixed_domain, fixed_theme=fixed_theme
+    """Call Ollama local LLM to synthesize a spoken real-life scenario with level synonyms and domain vocabulary."""
+    prompt = build_scenario_prompt(
+        german,
+        english,
+        pos,
+        level=level,
+        recent_domains=recent_domains,
+        fixed_domain=fixed_domain,
+        fixed_theme=fixed_theme,
     )
     payload = {
         "model": model,
@@ -286,7 +331,7 @@ def generate_scenario(
             response.raise_for_status()
             data = response.json()
             raw_response = data.get("response", "")
-            parsed = parse_scenario_response(raw_response, domain, level)
+            parsed = parse_scenario_response(raw_response, level=level, fallback_domain=fixed_domain)
             if not parsed.german_paragraphs:
                 raise OllamaError("Failed to parse scenario dialogue from LLM response. Please try again.")
             return parsed
