@@ -16,11 +16,21 @@ from src.display import (
     display_scenario_dialogue,
     display_session_summary,
     display_success,
+    display_user_scenario_prompt,
+    display_vocab_cluster_header,
     display_vocab_table,
     display_word_header,
 )
 from src.ingestion import parse_vocab_file
-from src.llm import DEFAULT_MODEL, OllamaError, ensure_ollama_running, generate_scenario, unload_model
+from src.llm import (
+    DEFAULT_MODEL,
+    OllamaError,
+    ensure_ollama_running,
+    generate_scenario,
+    generate_user_scenario,
+    semantic_search_vocab,
+    unload_model,
+)
 from src.storage import add_vocab_entries, load_vocab, reset_vocab, save_vocab
 
 
@@ -63,18 +73,131 @@ def handle_reset() -> None:
     display_success("All stored vocabulary has been cleared.")
 
 
-def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str = "A1") -> None:
-    """Handle 'kloop session [--words N] [--model MODEL] [--level LEVEL]' command."""
+def _run_user_mode_session(
+    all_vocab: list[dict],
+    model: str = DEFAULT_MODEL,
+    level: str = "A1",
+) -> int:
+    """Run '--mode user' interactive loop where user inputs a scenario in natural language."""
+    display_info(
+        f"Starting user-scenario mode [Level: {level.upper()}] using model '{model}'..."
+    )
+    words_seen = 0
+    level_map = {"1": "A1", "2": "B1", "3": "B2", "4": "C1"}
+
+    while True:
+        display_user_scenario_prompt()
+        try:
+            user_scenario = input().strip()
+        except (KeyboardInterrupt, EOFError):
+            console.print()
+            display_info("Session ended.")
+            break
+
+        if not user_scenario:
+            continue
+        if user_scenario.lower() == "q":
+            display_info("Session ended by user.")
+            break
+
+        # 1. Pure semantic search over vocab.json
+        with console.status(
+            "[bold cyan]Running semantic search over vocabulary (nomic-embed-text)...[/bold cyan]"
+        ) as status:
+            def _on_progress(done: int, total: int) -> None:
+                status.update(
+                    f"[bold cyan]Building semantic vector index ({done}/{total} words)...[/bold cyan]"
+                )
+
+            try:
+                matched_entries = semantic_search_vocab(
+                    user_scenario,
+                    all_vocab,
+                    top_k=5,
+                    progress_callback=_on_progress,
+                )
+            except OllamaError as err:
+                display_error(str(err))
+                break
+
+        target_words = [e.get("german", "") for e in matched_entries if e.get("german")]
+
+        # 2. Synthesize spoken conversation between Ich and the scenario counterpart
+        with console.status(
+            f"[bold cyan]Synthesizing {level.upper()} conversation for your scenario...[/bold cyan]"
+        ):
+            try:
+                scenario = generate_user_scenario(
+                    user_scenario=user_scenario,
+                    target_entries=matched_entries,
+                    level=level,
+                    model=model,
+                )
+            except OllamaError as err:
+                display_error(str(err))
+                break
+
+        display_vocab_cluster_header(matched_entries)
+        display_scenario_dialogue(scenario, target_words)
+
+        # Update metadata for all matched words
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for entry in matched_entries:
+            meta = entry.setdefault("metadata", {})
+            meta["lastSeen"] = now_iso
+            meta["streak"] = meta.get("streak", 0) + 1
+        words_seen += len(matched_entries)
+        save_vocab(all_vocab)
+
+        # 3. Interactive CEFR level adaptation loop for this user scenario
+        while True:
+            display_navigation_prompt(mode="user")
+            try:
+                choice = input().strip().lower()
+            except (KeyboardInterrupt, EOFError):
+                console.print()
+                choice = "q"
+
+            if choice == "q":
+                display_info("Session ended early by user.")
+                return words_seen
+            elif choice in level_map:
+                target_lvl = level_map[choice]
+                display_info(f"Adapting your scenario to [{target_lvl}] level synonyms & context vocab...")
+                with console.status(
+                    f"[bold cyan]Regenerating dialogue at {target_lvl} level...[/bold cyan]"
+                ):
+                    try:
+                        scenario = generate_user_scenario(
+                            user_scenario=user_scenario,
+                            target_entries=matched_entries,
+                            level=target_lvl,
+                            model=model,
+                        )
+                    except OllamaError as err:
+                        display_error(str(err))
+                        break
+                display_vocab_cluster_header(matched_entries)
+                display_scenario_dialogue(scenario, target_words)
+            else:
+                # Enter moves to prompt for the next user scenario
+                break
+
+    return words_seen
+
+
+def handle_session(
+    words_count: int = 10,
+    model: str = DEFAULT_MODEL,
+    level: str = "A1",
+    mode: str = "auto",
+) -> None:
+    """Handle 'kloop session [--words N] [--model MODEL] [--level LEVEL] [--mode auto|user]' command."""
     all_vocab = load_vocab()
     if not all_vocab:
         display_error("No vocabulary stored yet. Add pairs first using:\n\n  kloop add <vocab.txt>\n")
         return
 
-    sample_size = min(words_count, len(all_vocab))
-    session_words = random.sample(all_vocab, sample_size)
-
-    display_info(f"Starting session with {sample_size} words [Level: {level.upper()}] using model '{model}'...")
-    
     # Ensure Ollama service is running, auto-spawning it if needed
     try:
         ensure_ollama_running()
@@ -84,9 +207,18 @@ def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str
 
     start_time = time.time()
     words_seen = 0
-    recent_domains: list[str] = []
 
     try:
+        if mode.lower() == "user":
+            words_seen = _run_user_mode_session(all_vocab, model=model, level=level)
+            return
+
+        sample_size = min(words_count, len(all_vocab))
+        session_words = random.sample(all_vocab, sample_size)
+
+        display_info(f"Starting session with {sample_size} words [Level: {level.upper()}] using model '{model}'...")
+        recent_domains: list[str] = []
+
         for idx, entry in enumerate(session_words, start=1):
             german = entry.get("german", "")
             english = entry.get("english", "")
@@ -124,10 +256,9 @@ def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str
 
             # Interactive navigation loop with instant level switching
             level_map = {"1": "A1", "2": "B1", "3": "B2", "4": "C1"}
-            current_level = level
 
             while True:
-                display_navigation_prompt()
+                display_navigation_prompt(mode="auto")
                 try:
                     choice = input().strip().lower()
                 except (KeyboardInterrupt, EOFError):
@@ -164,7 +295,7 @@ def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str
                 display_info("All words in this session completed!")
 
     finally:
-        # Immediately unload model from memory to free RAM
+        # Immediately unload models from memory to free RAM
         unload_model(model=model)
         elapsed = time.time() - start_time
         if words_seen > 0:
@@ -183,7 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_parser = subparsers.add_parser("add", help="Ingest vocab pairs from a plain text file")
     add_parser.add_argument("file", help="Path to vocabulary file (.txt)")
 
-    # kloop session [--words N] [--model MODEL] [--level LEVEL]
+    # kloop session [--words N] [--model MODEL] [--level LEVEL] [--mode auto|user]
     session_parser = subparsers.add_parser("session", help="Start an interactive learning session")
     session_parser.add_argument(
         "--words",
@@ -197,6 +328,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="A1",
         choices=["A1", "A2", "B1", "B2", "C1", "C2", "a1", "a2", "b1", "b2", "c1", "c2"],
         help="CEFR difficulty synonym level: A1 to C2 (default: A1)",
+    )
+    session_parser.add_argument(
+        "--mode",
+        type=str,
+        default="auto",
+        choices=["auto", "user", "AUTO", "USER"],
+        help="Session mode: 'auto' (default random word & domain) or 'user' (input custom scenario with semantic vocab search)",
     )
     session_parser.add_argument(
         "--model",
@@ -222,7 +360,12 @@ def main() -> None:
     if args.command == "add":
         handle_add(args.file)
     elif args.command == "session":
-        handle_session(words_count=args.words, model=args.model, level=args.level)
+        handle_session(
+            words_count=args.words,
+            model=args.model,
+            level=args.level,
+            mode=args.mode,
+        )
     elif args.command == "list":
         handle_list()
     elif args.command == "reset":
