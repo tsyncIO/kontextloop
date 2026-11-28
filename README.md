@@ -78,7 +78,7 @@ UV_PROJECT_ENVIRONMENT=/tmp/kontextloop-venv uv run kloop add vocab.txt
 ### 4. Run an Interactive Learning Session
 
 ```bash
-# Start a default session (10 words with llama3.1:8b at B1 level)
+# Start a default session (10 words with llama3.1:8b at A1 level)
 UV_PROJECT_ENVIRONMENT=/tmp/kontextloop-venv uv run kloop session
 
 # Start directly at a specific initial level (A1, B1, B2, C1)

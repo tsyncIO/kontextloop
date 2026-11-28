@@ -125,7 +125,7 @@ def build_scenario_prompt(
     german: str,
     english: str,
     pos: str,
-    level: str = "B1",
+    level: str = "A1",
     recent_domains: list[str] | None = None,
     fixed_domain: str | None = None,
     fixed_theme: str | None = None,
@@ -133,7 +133,7 @@ def build_scenario_prompt(
     """Build a single-shot prompt where the LLM dynamically selects a real-life spoken domain
     and generates spoken German dialogue with target-word synonyms and domain context vocabulary.
     """
-    norm_level = level.upper() if level.upper() in CEFR_SYNONYM_PROFILES else "B1"
+    norm_level = level.upper() if level.upper() in CEFR_SYNONYM_PROFILES else "A1"
     profile = CEFR_SYNONYM_PROFILES[norm_level]
     synonym_instruction = profile["synonym_rule"].format(german=german)
 
@@ -315,7 +315,7 @@ def generate_scenario(
     german: str,
     english: str,
     pos: str,
-    level: str = "B1",
+    level: str = "A1",
     recent_domains: list[str] | None = None,
     fixed_domain: str | None = None,
     fixed_theme: str | None = None,

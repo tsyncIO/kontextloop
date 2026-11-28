@@ -63,7 +63,7 @@ def handle_reset() -> None:
     display_success("All stored vocabulary has been cleared.")
 
 
-def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str = "B1") -> None:
+def handle_session(words_count: int = 10, model: str = DEFAULT_MODEL, level: str = "A1") -> None:
     """Handle 'kloop session [--words N] [--model MODEL] [--level LEVEL]' command."""
     all_vocab = load_vocab()
     if not all_vocab:
@@ -194,9 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
     session_parser.add_argument(
         "--level",
         type=str,
-        default="B1",
+        default="A1",
         choices=["A1", "A2", "B1", "B2", "C1", "C2", "a1", "a2", "b1", "b2", "c1", "c2"],
-        help="CEFR difficulty synonym level: A1 to C2 (default: B1)",
+        help="CEFR difficulty synonym level: A1 to C2 (default: A1)",
     )
     session_parser.add_argument(
         "--model",
