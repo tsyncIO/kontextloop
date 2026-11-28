@@ -1,4 +1,4 @@
-"""Storage layer for KontextLoop managing ~/.kontextloop/vocab.json."""
+"""Storage layer for KontextLoop managing ~/.kontextloop/vocab.json and ~/.kontextloop/embeddings.json."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Any
 
 STORAGE_DIR = Path.home() / ".kontextloop"
 VOCAB_FILE = STORAGE_DIR / "vocab.json"
+EMBEDDINGS_FILE = STORAGE_DIR / "embeddings.json"
 
 
 def _ensure_storage_dir() -> None:
@@ -37,6 +38,27 @@ def save_vocab(entries: list[dict[str, Any]]) -> None:
     _ensure_storage_dir()
     with VOCAB_FILE.open("w", encoding="utf-8") as f:
         json.dump(entries, f, indent=2, ensure_ascii=False)
+
+
+def load_embeddings() -> dict[str, list[float]]:
+    """Load cached semantic embeddings from ~/.kontextloop/embeddings.json."""
+    if not EMBEDDINGS_FILE.exists():
+        return {}
+    try:
+        with EMBEDDINGS_FILE.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            return {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def save_embeddings(cache: dict[str, list[float]]) -> None:
+    """Save semantic embeddings cache to ~/.kontextloop/embeddings.json."""
+    _ensure_storage_dir()
+    with EMBEDDINGS_FILE.open("w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False)
 
 
 def add_vocab_entries(new_entries: list[dict[str, Any]]) -> tuple[int, int]:
@@ -74,6 +96,11 @@ def add_vocab_entries(new_entries: list[dict[str, Any]]) -> tuple[int, int]:
 
 
 def reset_vocab() -> None:
-    """Clear all stored vocab entries."""
+    """Clear all stored vocab entries and cached embeddings."""
     _ensure_storage_dir()
     save_vocab([])
+    if EMBEDDINGS_FILE.exists():
+        try:
+            EMBEDDINGS_FILE.unlink()
+        except OSError:
+            pass
