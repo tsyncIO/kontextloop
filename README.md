@@ -59,18 +59,17 @@ ollama pull qwen2.5:3b
 
 *(Note: You do not need to manually run `ollama serve` — `kloop` starts it automatically if needed!)*
 
-### 3. Ingest Vocabulary
+### 3. Ingest Vocabulary (Ships with 3,000+ Goethe-Institut Words)
 
-Create a text file (`vocab.txt`) with German–English word pairs using flexible delimiters (`-`, `=`, `;`):
+`kontextloop` ships with a comprehensive starter vocabulary base in [`vocab.txt`](vocab.txt) containing **3,050+ official Goethe-Institut A1, A2, and B1 German words** (sourced from [goethe-institute-wordlist](https://github.com/ilkermeliksitki/goethe-institute-wordlist)). You can enrich, replace, or add custom `.txt` files using flexible delimiters (`-`, `=`, `;`):
 
 ```text
-behalten - to keep / to retain
-der Apfel = the apple
-die Wohnung; the apartment
-zu verstehen - to understand
+abfahren = We leave at twelve o'clock.
+die Abfahrt = Before departure, I'll call.
+das Abenteuer = Our vacation was a great adventure.
 ```
 
-Import it into storage:
+Import the starter base (or any custom file) into storage:
 
 ```bash
 UV_PROJECT_ENVIRONMENT=/tmp/kontextloop-venv uv run kloop add vocab.txt
