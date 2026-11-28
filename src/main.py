@@ -102,7 +102,7 @@ def _run_user_mode_session(
 
         # 1. Pure semantic search over vocab.json
         with console.status(
-            "[bold cyan]Running semantic search over vocabulary (nomic-embed-text)...[/bold cyan]"
+            f"[bold cyan]Running semantic search over vocabulary ({model})...[/bold cyan]"
         ) as status:
             def _on_progress(done: int, total: int) -> None:
                 status.update(
@@ -114,6 +114,7 @@ def _run_user_mode_session(
                     user_scenario,
                     all_vocab,
                     top_k=5,
+                    fallback_model=model,
                     progress_callback=_on_progress,
                 )
             except OllamaError as err:

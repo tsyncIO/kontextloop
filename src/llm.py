@@ -18,7 +18,7 @@ DEFAULT_OLLAMA_BASE = "http://localhost:11434"
 DEFAULT_OLLAMA_URL = f"{DEFAULT_OLLAMA_BASE}/api/generate"
 DEFAULT_OLLAMA_EMBED_URL = f"{DEFAULT_OLLAMA_BASE}/api/embed"
 DEFAULT_MODEL = "llama3.1:8b"
-DEFAULT_EMBED_MODEL = "nomic-embed-text"
+DEFAULT_EMBED_MODEL = "llama3.1:8b"
 REQUEST_TIMEOUT = 120.0
 
 # Tracks subprocess if spawned by this session
@@ -128,27 +128,11 @@ def ensure_ollama_running(base_url: str = DEFAULT_OLLAMA_BASE) -> bool:
 
 def ensure_embed_model(
     embed_model: str = DEFAULT_EMBED_MODEL,
+    fallback_model: str = DEFAULT_MODEL,
     base_url: str = DEFAULT_OLLAMA_BASE,
-) -> None:
-    """Ensure the embedding model (e.g. nomic-embed-text) is available locally, auto-pulling it if missing."""
-    try:
-        with httpx.Client(timeout=5.0) as client:
-            resp = client.get(f"{base_url}/api/tags")
-            if resp.status_code == 200:
-                models = [m.get("name", "") for m in resp.json().get("models", [])]
-                if any(m == embed_model or m.startswith(f"{embed_model}:") for m in models):
-                    return
-    except Exception:
-        pass
-
-    ollama_path = shutil.which("ollama")
-    if not ollama_path:
-        raise OllamaError("Ollama binary not found to pull embedding model.")
-
-    try:
-        subprocess.run([ollama_path, "pull", embed_model], check=True)
-    except subprocess.CalledProcessError as e:
-        raise OllamaError(f"Failed to pull embedding model '{embed_model}': {e}")
+) -> str:
+    """Use the active installed Ollama model directly via /api/embed (zero extra model downloads)."""
+    return fallback_model or embed_model
 
 
 def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
@@ -163,7 +147,7 @@ def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
 
 def _embed_batch(
     texts: list[str],
-    embed_model: str = DEFAULT_EMBED_MODEL,
+    embed_model: str = DEFAULT_MODEL,
     embed_url: str = DEFAULT_OLLAMA_EMBED_URL,
 ) -> list[list[float]]:
     """Call Ollama /api/embed to embed a batch of text strings."""
@@ -174,9 +158,6 @@ def _embed_batch(
     try:
         with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
             resp = client.post(embed_url, json=payload)
-            if resp.status_code == 404:
-                ensure_embed_model(embed_model)
-                resp = client.post(embed_url, json=payload)
             resp.raise_for_status()
             data = resp.json()
             embeddings = data.get("embeddings", [])
@@ -192,6 +173,7 @@ def semantic_search_vocab(
     vocab_entries: list[dict[str, Any]],
     top_k: int = 5,
     embed_model: str = DEFAULT_EMBED_MODEL,
+    fallback_model: str = DEFAULT_MODEL,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Perform pure semantic vector search over stored vocab_entries for the user's scenario query.
@@ -199,8 +181,12 @@ def semantic_search_vocab(
     Caches embeddings in ~/.kontextloop/embeddings.json so indexing happens once and subsequent
     searches execute in milliseconds.
     """
-    ensure_embed_model(embed_model)
+    active_embed_model = ensure_embed_model(embed_model=embed_model, fallback_model=fallback_model)
     cache = load_embeddings()
+    cached_model = cache.get("__model__")
+    if cached_model and cached_model != active_embed_model:
+        cache = {}
+    cache["__model__"] = active_embed_model
 
     missing_keys: list[str] = []
     entry_keys: list[str] = []
@@ -214,23 +200,24 @@ def semantic_search_vocab(
             missing_keys.append(key)
 
     if missing_keys:
-        batch_size = 250
+        batch_size = 200
         total_missing = len(missing_keys)
         for start in range(0, total_missing, batch_size):
             batch = missing_keys[start : start + batch_size]
-            vecs = _embed_batch(batch, embed_model=embed_model)
+            vecs = _embed_batch(batch, embed_model=active_embed_model)
             for k, v in zip(batch, vecs):
-                cache[k] = v
+                # Round floats to 4 decimals for compact, fast JSON cache
+                cache[k] = [round(x, 4) for x in v]
             if progress_callback:
                 progress_callback(min(start + batch_size, total_missing), total_missing)
-        save_embeddings(cache)
+            save_embeddings(cache)
 
-    query_vec = _embed_batch([scenario_query], embed_model=embed_model)[0]
+    query_vec = _embed_batch([scenario_query], embed_model=active_embed_model)[0]
 
     scored: list[tuple[float, dict[str, Any]]] = []
     for entry, key in zip(vocab_entries, entry_keys):
         vec = cache.get(key)
-        if vec:
+        if isinstance(vec, list):
             score = _cosine_similarity(query_vec, vec)
             scored.append((score, entry))
 
