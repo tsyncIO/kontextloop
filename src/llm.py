@@ -171,21 +171,18 @@ LEXICAL & SPOKEN GERMAN REQUIREMENTS:
    - The 3-4 listed {norm_level} synonyms of '{german}'
    - The 3-4 listed {norm_level} domain context vocabulary terms
 
-FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS (each header on a single line, using realistic German character first names instead of Speaker1/Speaker2):
+FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS (each header on a single line, using realistic German character first names instead of Speaker1/Speaker2, and placing the exact English translation prefixed with 'EN:' immediately below each German turn):
 DOMAIN: <Specific real-life domain name>
 SYNONYMS: <synonym1>, <synonym2>, <synonym3>
 DOMAIN_VOCAB: <German domain term 1> = <English meaning 1>; <German domain term 2> = <English meaning 2>; <German domain term 3> = <English meaning 3>
 THEME: <1-sentence specific spoken scenario and the 2 characters>
 
-GERMAN CONVERSATION:
-<Name1>: <Spoken German dialogue turn>
-<Name2>: <Spoken German dialogue turn>
-...
-
-ENGLISH TRANSLATION:
-<Name1>: <Natural spoken English translation>
-<Name2>: <Natural spoken English translation>
-...
+CONVERSATION:
+<Name1>: <Spoken German dialogue turn 1>
+EN: <Exact line-by-line English translation of turn 1>
+<Name2>: <Spoken German dialogue turn 2>
+EN: <Exact line-by-line English translation of turn 2>
+... (6 to 8 turns total)
 
 Do not output any introductory or concluding meta-commentary."""
 
@@ -218,6 +215,7 @@ LEXICAL & SPOKEN GERMAN REQUIREMENTS:
 4. ACTIVE USAGE & SPOKEN CADENCE: Write a 6-to-8 turn spoken German dialogue between "Ich" and the counterpart (give the counterpart a realistic role/name, e.g. 'Schalterbeamter Herr Müller', 'Vermieter Herr Weber', 'Ärztin Dr. Klein').
    - Actively weave ALL items from TARGET_VOCAB, SYNONYMS, and DOMAIN_VOCAB naturally into the conversation!
    - Use authentic spoken German with natural modal particles ('halt', 'eben', 'mal', 'eigentlich', 'ja', 'doch') and normalized sentence length.
+   - Immediately after EVERY German turn, write its exact 1-to-1 English translation on the next line prefixed with 'EN: '.
 
 FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS (each header on a single line):
 DOMAIN: <Specific real-life domain of the user's scenario>
@@ -226,15 +224,12 @@ SYNONYMS: <synonym1>, <synonym2>, <synonym3>
 DOMAIN_VOCAB: <Spoken expression/term 1> = <English meaning 1>; <Spoken expression/term 2> = <English meaning 2>; <Spoken expression/term 3> = <English meaning 3>
 THEME: <1-sentence summary of the spoken scenario between Ich and the counterpart>
 
-GERMAN CONVERSATION:
-Ich: <Spoken German dialogue turn>
-<Counterpart Name/Role>: <Spoken German dialogue turn>
+CONVERSATION:
+Ich: <Spoken German dialogue turn 1>
+EN: <Exact 1-to-1 English translation of turn 1>
+<Counterpart Name/Role>: <Spoken German dialogue turn 2>
+EN: <Exact 1-to-1 English translation of turn 2>
 ... (6 to 8 turns total)
-
-ENGLISH TRANSLATION:
-Ich: <Natural spoken English translation>
-<Counterpart Name/Role>: <Natural spoken English translation>
-...
 
 Do not output any introductory or concluding meta-commentary."""
 
@@ -318,7 +313,12 @@ def parse_scenario_response(
             theme = clean_header.split(":", 1)[1].strip().replace("*", "")
             current_section = "theme"
             continue
-        elif "GERMAN CONVERSATION" in upper or "GERMAN DIALOGUE" in upper:
+        elif (
+            "GERMAN CONVERSATION" in upper
+            or "GERMAN DIALOGUE" in upper
+            or upper.startswith("CONVERSATION:")
+            or upper.startswith("DIALOGUE:")
+        ):
             current_section = "german"
             continue
         elif "ENGLISH TRANSLATION" in upper or upper.startswith("ENGLISH:"):
@@ -334,6 +334,17 @@ def parse_scenario_response(
             continue
         elif current_section == "domain_vocab":
             domain_vocab.extend(_parse_domain_vocab_line(line))
+            continue
+
+        # Handle interleaved EN: translation line right below a German turn
+        if current_section == "german" and re.match(r"^(?:EN|English|Translation)\s*:\s*", clean_header, flags=re.IGNORECASE):
+            en_content = re.sub(r"^(?:EN|English|Translation)\s*:\s*", "", clean_header, flags=re.IGNORECASE).strip()
+            # If the LLM repeated the speaker name inside EN: (e.g. "EN: Ich: Hello"), strip the duplicate speaker prefix
+            if german_paragraphs:
+                last_speaker = german_paragraphs[-1][0]
+                if en_content.lower().startswith(f"{last_speaker.lower()}:"):
+                    en_content = en_content.split(":", 1)[1].strip()
+                english_paragraphs.append((last_speaker, en_content))
             continue
 
         if ":" in line and current_section in ("german", "english"):
