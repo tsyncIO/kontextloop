@@ -25,6 +25,7 @@ from src.ingestion import parse_vocab_file
 from src.llm import (
     DEFAULT_MODEL,
     OllamaError,
+    continue_scenario_dialogue,
     ensure_ollama_running,
     generate_scenario,
     generate_user_scenario,
@@ -130,6 +131,23 @@ def _run_user_mode_session(
             if choice == "q":
                 display_info("Session ended early by user.")
                 return words_seen
+            elif choice == "+":
+                display_info("Extending conversation (+6 turns)...")
+                with console.status(
+                    "[bold cyan]Synthesizing next 6 turns of the conversation...[/bold cyan]"
+                ):
+                    try:
+                        scenario = continue_scenario_dialogue(
+                            scenario=scenario,
+                            target_words=target_words,
+                            extra_turns=6,
+                            model=model,
+                        )
+                    except OllamaError as err:
+                        display_error(str(err))
+                        continue
+                display_vocab_cluster_header(scenario.target_vocab)
+                display_scenario_dialogue(scenario, target_words)
             elif choice in level_map:
                 target_lvl = level_map[choice]
                 display_info(f"Adapting your scenario to [{target_lvl}] level vocabulary & synonyms...")
@@ -237,6 +255,23 @@ def handle_session(
                 if choice == "q":
                     display_info("Session ended early by user.")
                     return
+                elif choice == "+":
+                    display_info(f"Extending '{german}' conversation (+6 turns)...")
+                    with console.status(
+                        "[bold cyan]Synthesizing next 6 turns of the conversation...[/bold cyan]"
+                    ):
+                        try:
+                            scenario = continue_scenario_dialogue(
+                                scenario=scenario,
+                                target_words=[german],
+                                extra_turns=6,
+                                model=model,
+                            )
+                        except OllamaError as err:
+                            display_error(str(err))
+                            continue
+                    display_word_header(german, english)
+                    display_scenario_dialogue(scenario, german)
                 elif choice in level_map:
                     target_lvl = level_map[choice]
                     display_info(f"Adapting '{german}' scenario to [{target_lvl}] level synonyms...")

@@ -341,7 +341,14 @@ def parse_scenario_response(
             current_section = "english"
             continue
 
-        # Handle multi-line bullets under headers
+        # Handle multi-line bullets under headers, or transition to german dialogue if a Speaker: line appears
+        if current_section in ("target_vocab", "synonyms", "domain_vocab", "theme", "domain"):
+            if re.match(r"^(?:EN|English|Translation)\s*:\s*", clean_header, flags=re.IGNORECASE):
+                current_section = "german"
+            elif ":" in clean_header and "=" not in clean_header and current_section == "theme":
+                # A 'Speaker: utterance' line appeared right after THEME: without a CONVERSATION: header
+                current_section = "german"
+
         if current_section == "target_vocab":
             target_vocab.extend(_parse_domain_vocab_line(line))
             continue
@@ -355,7 +362,6 @@ def parse_scenario_response(
         # Handle interleaved EN: translation line right below a German turn
         if current_section == "german" and re.match(r"^(?:EN|English|Translation)\s*:\s*", clean_header, flags=re.IGNORECASE):
             en_content = re.sub(r"^(?:EN|English|Translation)\s*:\s*", "", clean_header, flags=re.IGNORECASE).strip()
-            # If the LLM repeated the speaker name inside EN: (e.g. "EN: Ich: Hello"), strip the duplicate speaker prefix
             if german_paragraphs:
                 last_speaker = german_paragraphs[-1][0]
                 if en_content.lower().startswith(f"{last_speaker.lower()}:"):
@@ -381,10 +387,25 @@ def parse_scenario_response(
                 english_paragraphs[-1] = (prev_spk, f"{prev_txt} {line}")
 
     if not german_paragraphs and lines:
+        reserved_headers = (
+            "DOMAIN", "TARGET_VOCAB", "TARGET VOCAB", "SYNONYMS", "LEVEL SYNONYMS",
+            "DOMAIN_VOCAB", "DOMAIN VOCAB", "CONTEXT_VOCAB", "CONTEXT VOCAB",
+            "THEME", "SCENARIO", "CONVERSATION", "GERMAN CONVERSATION",
+            "GERMAN DIALOGUE", "DIALOGUE", "ENGLISH TRANSLATION", "ENGLISH",
+        )
         for line in lines:
-            if ":" in line:
-                spk, txt = line.split(":", 1)
-                german_paragraphs.append((spk.strip(), txt.strip()))
+            clean_h = line.lstrip("*#- ")
+            if re.match(r"^(?:EN|English|Translation)\s*:\s*", clean_h, flags=re.IGNORECASE):
+                en_c = re.sub(r"^(?:EN|English|Translation)\s*:\s*", "", clean_h, flags=re.IGNORECASE).strip()
+                if german_paragraphs:
+                    last_spk = german_paragraphs[-1][0]
+                    english_paragraphs.append((last_spk, en_c))
+                continue
+            if ":" in clean_h:
+                spk, txt = clean_h.split(":", 1)
+                spk_clean = spk.strip().replace("*", "")
+                if spk_clean.upper() not in reserved_headers and txt.strip():
+                    german_paragraphs.append((spk_clean, txt.strip()))
 
     return ScenarioDialogue(
         domain=domain,
@@ -483,6 +504,84 @@ def generate_user_scenario(
         level=level,
     )
     return _execute_prompt(prompt, level=level, fallback_domain=user_scenario, model=model, base_url=base_url)
+
+
+def build_continuation_prompt(
+    scenario: ScenarioDialogue,
+    target_words: list[str],
+    extra_turns: int = 6,
+) -> str:
+    """Build a prompt to continue an existing conversation by `extra_turns` spoken turns."""
+    norm_level = scenario.level.upper() if scenario.level.upper() in CEFR_SYNONYM_PROFILES else "A1"
+    profile = CEFR_SYNONYM_PROFILES[norm_level]
+
+    speakers = list(dict.fromkeys(spk for spk, _ in scenario.german_paragraphs))
+    speakers_str = " and ".join(speakers) if speakers else "the two characters"
+    targets_str = ", ".join(target_words) if target_words else ""
+    syns_str = ", ".join(scenario.synonyms) if scenario.synonyms else ""
+    dom_vocab_str = ", ".join(de for de, _ in scenario.domain_vocab) if scenario.domain_vocab else ""
+
+    # Include last 4 turns as continuation context
+    recent_turns_lines: list[str] = []
+    tail_de = scenario.german_paragraphs[-4:]
+    tail_en = scenario.english_paragraphs[-4:]
+    for i, (spk, de_txt) in enumerate(tail_de):
+        recent_turns_lines.append(f"{spk}: {de_txt}")
+        if i < len(tail_en):
+            recent_turns_lines.append(f"EN: {tail_en[i][1]}")
+    recent_context = "\n".join(recent_turns_lines)
+
+    return f"""You are an expert German dialogue writer and spoken-language coach.
+
+Continue the following spoken German conversation between {speakers_str} in the domain "{scenario.domain}" (Scenario: {scenario.theme}) at CEFR {norm_level} level ({profile['register']}).
+
+RECENT DIALOGUE SO FAR:
+{recent_context}
+
+CONTINUATION REQUIREMENTS:
+1. Write the NEXT {extra_turns} spoken dialogue turns picking up immediately where the last line left off.
+2. Introduce a natural follow-up development, practical detail, question, or negotiation step so the conversation progresses realistically without repeating previous lines.
+3. Continue weaving in the active vocabulary ({targets_str}), level synonyms ({syns_str}), and domain expressions ({dom_vocab_str}).
+4. Keep genuine spoken German cadence (with natural particles like 'halt', 'eben', 'mal', 'eigentlich', 'ja', 'doch') and put the exact 1-to-1 English translation prefixed with 'EN: ' immediately below each German turn.
+
+FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS (ONLY output CONVERSATION: and the dialogue turns, NO other headers):
+CONVERSATION:
+<Speaker1>: <Next spoken German dialogue turn>
+EN: <Exact 1-to-1 English translation>
+<Speaker2>: <Next spoken German dialogue turn>
+EN: <Exact 1-to-1 English translation>
+... ({extra_turns} new turns total)
+
+Do not repeat the previous turns and do not output any meta-commentary."""
+
+
+def continue_scenario_dialogue(
+    scenario: ScenarioDialogue,
+    target_words: list[str],
+    extra_turns: int = 6,
+    model: str = DEFAULT_MODEL,
+    base_url: str = DEFAULT_OLLAMA_URL,
+) -> ScenarioDialogue:
+    """Extend an existing ScenarioDialogue by generating and appending `extra_turns` new turns."""
+    prompt = build_continuation_prompt(scenario, target_words=target_words, extra_turns=extra_turns)
+    continuation = _execute_prompt(
+        prompt,
+        level=scenario.level,
+        fallback_domain=scenario.domain,
+        model=model,
+        base_url=base_url,
+    )
+
+    scenario.german_paragraphs.extend(continuation.german_paragraphs)
+    scenario.english_paragraphs.extend(continuation.english_paragraphs)
+
+    existing_dom_keys = {de.lower() for de, _ in scenario.domain_vocab}
+    for de, en in continuation.domain_vocab:
+        if de.lower() not in existing_dom_keys:
+            scenario.domain_vocab.append((de, en))
+            existing_dom_keys.add(de.lower())
+
+    return scenario
 
 
 def unload_model(

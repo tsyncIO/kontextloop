@@ -196,10 +196,10 @@ def display_user_scenario_prompt() -> None:
 
 
 def display_navigation_prompt(mode: str = "auto") -> None:
-    """Display the interactive navigation prompt with level adaptation options."""
+    """Display the interactive navigation prompt with level adaptation and continuation options."""
     next_label = "next scenario" if mode == "user" else "next word"
     console.print(
-        f"  [dim][Enter][/dim] {next_label}  [dim][1][/dim] A1  [dim][2][/dim] B1  [dim][3][/dim] B2  [dim][4][/dim] C1  [dim][q][/dim] quit: ",
+        f"  [dim][Enter][/dim] {next_label}  [dim][1][/dim] A1  [dim][2][/dim] B1  [dim][3][/dim] B2  [dim][4][/dim] C1  [dim][+][/dim] more  [dim][q][/dim] quit: ",
         end="",
     )
 

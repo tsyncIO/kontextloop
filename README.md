@@ -19,12 +19,12 @@ KontextLoop (`kloop`) is an offline Python terminal application designed for con
 - **Target-Word Synonym Progression & Spoken Domain Context Vocab (A1 $\rightarrow$ C1):**
   - Discover **both** level-calibrated synonyms **and** bonus spoken expressions belonging to the scenario (`Context Vocab`), complete with English meanings.
   - Dialogues are engineered for **authentic spoken German** featuring natural modal particles (*halt, eben, mal, eigentlich, ja, doch*) and oral cadence rather than stiff written prose.
-- **Interactive In-Session Level Switching:**
+- **Interactive In-Session Level Switching & Continuation (`[+] more`):**
   - Dynamic navigation prompt:
     ```text
-    [Enter] next word/scenario  [1] A1  [2] B1  [3] B2  [4] C1  [q] quit
+    [Enter] next word/scenario  [1] A1  [2] B1  [3] B2  [4] C1  [+] more  [q] quit
     ```
-  - Seamlessly adapt the current scene and characters to a higher or lower synonym and domain-vocab register with a single keypress!
+  - Seamlessly adapt the current scene and characters to a higher or lower synonym and domain-vocab register (`1`–`4`), or press **`+`** to dynamically extend the current conversation by 6 more turns continuing directly from the last line!
 - **Triple Visual Highlighting:**
   - **Bold Yellow**: Your target vocabulary and its inflected forms.
   - **Bold Cyan**: Level-adapted synonyms of your target vocabulary.
@@ -92,6 +92,7 @@ UV_PROJECT_ENVIRONMENT=/tmp/kontextloop-venv uv run kloop session --mode user --
 During the session:
 - Press **`Enter`** to advance to the next word (`--mode auto`) or enter a new scenario (`--mode user`).
 - Press **`1`** for **A1**, **`2`** for **B1**, **`3`** for **B2**, or **`4`** for **C1** to adapt the current scene's synonyms and domain context vocabulary!
+- Press **`+`** to extend the current conversation by 6 more turns continuing directly from the last line!
 - Press **`q`** to quit anytime and view your session summary.
 
 ---
