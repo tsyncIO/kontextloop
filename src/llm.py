@@ -1,19 +1,24 @@
-"""Ollama HTTP client, dynamic real-life spoken domain engine, and synonym/context-vocab generator for KontextLoop."""
+"""Ollama HTTP client, dynamic real-life spoken domain engine, semantic vocab search, and scenario generator for KontextLoop."""
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
+from src.storage import load_embeddings, save_embeddings
+
 DEFAULT_OLLAMA_BASE = "http://localhost:11434"
 DEFAULT_OLLAMA_URL = f"{DEFAULT_OLLAMA_BASE}/api/generate"
+DEFAULT_OLLAMA_EMBED_URL = f"{DEFAULT_OLLAMA_BASE}/api/embed"
 DEFAULT_MODEL = "llama3.1:8b"
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
 REQUEST_TIMEOUT = 120.0
 
 # Tracks subprocess if spawned by this session
@@ -62,11 +67,11 @@ class OllamaError(Exception):
 
 @dataclass
 class ScenarioDialogue:
-    """Represents a spoken real-life dialogue scenario with target word, level synonyms, and domain vocab."""
+    """Represents a spoken real-life dialogue scenario with target word(s), level synonyms, and domain vocab."""
     domain: str
     theme: str
     level: str
-    synonyms: list[str] = field(default_factory=list)  # Active synonyms of target word
+    synonyms: list[str] = field(default_factory=list)  # Active synonyms of target word(s)
     domain_vocab: list[tuple[str, str]] = field(default_factory=list)  # [(German term, English meaning)]
     german_paragraphs: list[tuple[str, str]] = field(default_factory=list)  # (Speaker, Text)
     english_paragraphs: list[tuple[str, str]] = field(default_factory=list)  # (Speaker, Text)
@@ -119,6 +124,118 @@ def ensure_ollama_running(base_url: str = DEFAULT_OLLAMA_BASE) -> bool:
         )
 
     return True
+
+
+def ensure_embed_model(
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    base_url: str = DEFAULT_OLLAMA_BASE,
+) -> None:
+    """Ensure the embedding model (e.g. nomic-embed-text) is available locally, auto-pulling it if missing."""
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            resp = client.get(f"{base_url}/api/tags")
+            if resp.status_code == 200:
+                models = [m.get("name", "") for m in resp.json().get("models", [])]
+                if any(m == embed_model or m.startswith(f"{embed_model}:") for m in models):
+                    return
+    except Exception:
+        pass
+
+    ollama_path = shutil.which("ollama")
+    if not ollama_path:
+        raise OllamaError("Ollama binary not found to pull embedding model.")
+
+    try:
+        subprocess.run([ollama_path, "pull", embed_model], check=True)
+    except subprocess.CalledProcessError as e:
+        raise OllamaError(f"Failed to pull embedding model '{embed_model}': {e}")
+
+
+def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute cosine similarity between two float vectors."""
+    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def _embed_batch(
+    texts: list[str],
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    embed_url: str = DEFAULT_OLLAMA_EMBED_URL,
+) -> list[list[float]]:
+    """Call Ollama /api/embed to embed a batch of text strings."""
+    payload = {
+        "model": embed_model,
+        "input": texts,
+    }
+    try:
+        with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
+            resp = client.post(embed_url, json=payload)
+            if resp.status_code == 404:
+                ensure_embed_model(embed_model)
+                resp = client.post(embed_url, json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+            embeddings = data.get("embeddings", [])
+            if not embeddings or len(embeddings) != len(texts):
+                raise OllamaError("Failed to retrieve valid embeddings from Ollama.")
+            return embeddings
+    except httpx.HTTPError as e:
+        raise OllamaError(f"Embedding request failed: {e}")
+
+
+def semantic_search_vocab(
+    scenario_query: str,
+    vocab_entries: list[dict[str, Any]],
+    top_k: int = 5,
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Perform pure semantic vector search over stored vocab_entries for the user's scenario query.
+    
+    Caches embeddings in ~/.kontextloop/embeddings.json so indexing happens once and subsequent
+    searches execute in milliseconds.
+    """
+    ensure_embed_model(embed_model)
+    cache = load_embeddings()
+
+    missing_keys: list[str] = []
+    entry_keys: list[str] = []
+
+    for entry in vocab_entries:
+        de = entry.get("german", "").strip()
+        en = entry.get("english", "").strip()
+        key = f"{de} = {en}"
+        entry_keys.append(key)
+        if key not in cache:
+            missing_keys.append(key)
+
+    if missing_keys:
+        batch_size = 250
+        total_missing = len(missing_keys)
+        for start in range(0, total_missing, batch_size):
+            batch = missing_keys[start : start + batch_size]
+            vecs = _embed_batch(batch, embed_model=embed_model)
+            for k, v in zip(batch, vecs):
+                cache[k] = v
+            if progress_callback:
+                progress_callback(min(start + batch_size, total_missing), total_missing)
+        save_embeddings(cache)
+
+    query_vec = _embed_batch([scenario_query], embed_model=embed_model)[0]
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for entry, key in zip(vocab_entries, entry_keys):
+        vec = cache.get(key)
+        if vec:
+            score = _cosine_similarity(query_vec, vec)
+            scored.append((score, entry))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [item[1] for item in scored[:top_k]]
 
 
 def build_scenario_prompt(
@@ -189,10 +306,62 @@ ENGLISH TRANSLATION:
 Do not output any introductory or concluding meta-commentary."""
 
 
+def build_user_scenario_prompt(
+    user_scenario: str,
+    target_entries: list[dict[str, Any]],
+    level: str = "A1",
+) -> str:
+    """Build a prompt for `--mode user` generating the most probable spoken German conversation
+    between the user ('Ich') and the subject(s) of the user's scenario, weaving in the semantically
+    matched vocabulary words from vocab.json, their level synonyms, and augmented scenario vocabulary.
+    """
+    norm_level = level.upper() if level.upper() in CEFR_SYNONYM_PROFILES else "A1"
+    profile = CEFR_SYNONYM_PROFILES[norm_level]
+
+    vocab_list_str = ", ".join(
+        f"'{e.get('german', '')}' ({e.get('english', '')})" for e in target_entries
+    )
+    german_only_str = ", ".join(f"'{e.get('german', '')}'" for e in target_entries)
+
+    return f"""You are an expert German dialogue writer and spoken-language coach.
+
+USER'S CUSTOM SCENARIO:
+"{user_scenario}"
+
+Target CEFR Level: {norm_level} ({profile['register']})
+Matched Vocabulary from User's List: {vocab_list_str}
+
+YOUR TASK:
+Generate the most probable, authentic spoken German conversation between the user ("Ich") and the other person/subject in the scenario "{user_scenario}".
+
+LEXICAL & SPOKEN GERMAN REQUIREMENTS:
+1. ACTIVE MATCHED VOCABULARY: Weave the matched words from the user's list ({german_only_str}) naturally into the conversation.
+2. SYNONYMS ({norm_level}): Identify 3-4 level-appropriate ({norm_level}) German synonyms for the key matched vocabulary words and use them in the dialogue.
+3. AUGMENTED CONTEXT VOCABULARY ({norm_level}): Augment the lesson with 4-5 additional highly relevant spoken German words or conversational expressions specifically needed to talk through "{user_scenario}" at {norm_level} level, and actively use them in the dialogue.
+4. SPOKEN CADENCE: Write genuine, real-life spoken German between "Ich" (the user) and the counterpart (give the counterpart a realistic role/name, e.g. 'Vermieter Herr Weber', 'Ärztin Dr. Klein', 'Mechaniker Tom'), using natural spoken particles ('halt', 'eben', 'mal', 'eigentlich', 'ja', 'doch') and normalized sentence length.
+
+FORMAT YOUR RESPONSE STRICTLY AS FOLLOWS (each header on a single line):
+DOMAIN: <Specific real-life domain of the user's scenario>
+SYNONYMS: <synonym1>, <synonym2>, <synonym3>
+DOMAIN_VOCAB: <Augmented German term 1> = <English meaning 1>; <Augmented German term 2> = <English meaning 2>; <Augmented German term 3> = <English meaning 3>; <Augmented German term 4> = <English meaning 4>
+THEME: <1-sentence summary of the spoken scenario between Ich and the counterpart>
+
+GERMAN CONVERSATION:
+Ich: <Spoken German dialogue turn>
+<Counterpart Name/Role>: <Spoken German dialogue turn>
+... (6 to 8 turns total)
+
+ENGLISH TRANSLATION:
+Ich: <Natural spoken English translation>
+<Counterpart Name/Role>: <Natural spoken English translation>
+...
+
+Do not output any introductory or concluding meta-commentary."""
+
+
 def _parse_domain_vocab_line(raw_vocab: str) -> list[tuple[str, str]]:
     """Parse 'term1 = meaning1; term2 = meaning2' into list of (german_term, english_meaning)."""
     items: list[tuple[str, str]] = []
-    # Split on semicolons first; if none, split on commas
     chunks = raw_vocab.split(";") if ";" in raw_vocab else raw_vocab.split(",")
     for chunk in chunks:
         cleaned = chunk.strip().lstrip("-•* ").replace("*", "")
@@ -311,27 +480,14 @@ def parse_scenario_response(
     )
 
 
-def generate_scenario(
-    german: str,
-    english: str,
-    pos: str,
-    level: str = "A1",
-    recent_domains: list[str] | None = None,
-    fixed_domain: str | None = None,
-    fixed_theme: str | None = None,
+def _execute_prompt(
+    prompt: str,
+    level: str,
+    fallback_domain: str | None = None,
     model: str = DEFAULT_MODEL,
     base_url: str = DEFAULT_OLLAMA_URL,
 ) -> ScenarioDialogue:
-    """Call Ollama local LLM to synthesize a spoken real-life scenario with level synonyms and domain vocabulary."""
-    prompt = build_scenario_prompt(
-        german,
-        english,
-        pos,
-        level=level,
-        recent_domains=recent_domains,
-        fixed_domain=fixed_domain,
-        fixed_theme=fixed_theme,
-    )
+    """Execute a generation prompt against Ollama and parse the scenario dialogue."""
     payload = {
         "model": model,
         "prompt": prompt,
@@ -350,7 +506,7 @@ def generate_scenario(
             response.raise_for_status()
             data = response.json()
             raw_response = data.get("response", "")
-            parsed = parse_scenario_response(raw_response, level=level, fallback_domain=fixed_domain)
+            parsed = parse_scenario_response(raw_response, level=level, fallback_domain=fallback_domain)
             if not parsed.german_paragraphs:
                 raise OllamaError("Failed to parse scenario dialogue from LLM response. Please try again.")
             return parsed
@@ -373,19 +529,61 @@ def generate_scenario(
         raise OllamaError(f"Unexpected error communicating with Ollama: {e}")
 
 
-def unload_model(model: str = DEFAULT_MODEL, base_url: str = DEFAULT_OLLAMA_URL) -> None:
-    """Instruct Ollama to immediately unload the model from memory upon session end.
+def generate_scenario(
+    german: str,
+    english: str,
+    pos: str,
+    level: str = "A1",
+    recent_domains: list[str] | None = None,
+    fixed_domain: str | None = None,
+    fixed_theme: str | None = None,
+    model: str = DEFAULT_MODEL,
+    base_url: str = DEFAULT_OLLAMA_URL,
+) -> ScenarioDialogue:
+    """Call Ollama local LLM to synthesize a spoken real-life scenario with level synonyms and domain vocabulary."""
+    prompt = build_scenario_prompt(
+        german,
+        english,
+        pos,
+        level=level,
+        recent_domains=recent_domains,
+        fixed_domain=fixed_domain,
+        fixed_theme=fixed_theme,
+    )
+    return _execute_prompt(prompt, level=level, fallback_domain=fixed_domain, model=model, base_url=base_url)
+
+
+def generate_user_scenario(
+    user_scenario: str,
+    target_entries: list[dict[str, Any]],
+    level: str = "A1",
+    model: str = DEFAULT_MODEL,
+    base_url: str = DEFAULT_OLLAMA_URL,
+) -> ScenarioDialogue:
+    """Call Ollama local LLM to synthesize a user-specified spoken scenario using semantically matched vocab."""
+    prompt = build_user_scenario_prompt(
+        user_scenario=user_scenario,
+        target_entries=target_entries,
+        level=level,
+    )
+    return _execute_prompt(prompt, level=level, fallback_domain=user_scenario, model=model, base_url=base_url)
+
+
+def unload_model(
+    model: str = DEFAULT_MODEL,
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    base_url: str = DEFAULT_OLLAMA_URL,
+    embed_url: str = DEFAULT_OLLAMA_EMBED_URL,
+) -> None:
+    """Instruct Ollama to immediately unload both chat and embedding models from memory upon session end.
     
     If kloop spawned the background 'ollama serve' process, terminate it cleanly.
     """
     global _SPAWNED_OLLAMA_PROC
-    payload = {
-        "model": model,
-        "keep_alive": 0,
-    }
     try:
         with httpx.Client(timeout=5.0) as client:
-            client.post(base_url, json=payload)
+            client.post(base_url, json={"model": model, "keep_alive": 0})
+            client.post(embed_url, json={"model": embed_model, "input": "", "keep_alive": 0})
     except Exception:
         pass
 
